@@ -1,0 +1,55 @@
+syntax = "proto3";
+
+package nexusops.v1;
+
+option go_package = "github.com/nexus-ops/nexus-ops/api/proto/v1";
+
+// NexusEngine is the primary control-plane service for the Nexus-Ops engine.
+service NexusEngine {
+  // SubmitWorkflow accepts a workflow definition and begins execution.
+  rpc SubmitWorkflow(SubmitWorkflowRequest) returns (SubmitWorkflowResponse);
+
+  // GetWorkflowStatus returns the current status of a running workflow.
+  rpc GetWorkflowStatus(GetWorkflowStatusRequest) returns (GetWorkflowStatusResponse);
+
+  // StreamEvents opens a server-streaming connection that emits
+  // real-time agent reasoning events for a given workflow.
+  rpc StreamEvents(StreamEventsRequest) returns (stream ReasoningEvent);
+}
+
+message SubmitWorkflowRequest {
+  string workflow_yaml = 1; // Raw YAML workflow definition
+}
+
+message SubmitWorkflowResponse {
+  string workflow_id = 1;
+  string status = 2;
+}
+
+message GetWorkflowStatusRequest {
+  string workflow_id = 1;
+}
+
+message GetWorkflowStatusResponse {
+  string workflow_id = 1;
+  string status = 2;
+  repeated AgentStatusEntry agents = 3;
+}
+
+message AgentStatusEntry {
+  string agent_id = 1;
+  string status = 2;
+  string current_step = 3;
+}
+
+message StreamEventsRequest {
+  string workflow_id = 1;
+}
+
+message ReasoningEvent {
+  string agent_id = 1;
+  string step = 2;
+  string content = 3;
+  string tool_call = 4;
+  int64 timestamp_unix = 5;
+}
