@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -193,5 +194,133 @@ func TestAgent_ConcurrentSafety(t *testing.T) {
 	}
 	if count == 0 {
 		t.Fatal("expected events from concurrent agents")
+	}
+}
+
+// --- Tool selection tests ---
+
+// shellTool simulates the shell tool for selection tests.
+type shellTool struct{}
+
+func (shellTool) Name() string        { return "shell" }
+func (shellTool) Description() string { return "Shell executor" }
+func (shellTool) Execute(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
+	return input, nil
+}
+
+// metricsTool simulates the metrics tool for selection tests.
+type metricsTool struct{}
+
+func (metricsTool) Name() string        { return "metrics" }
+func (metricsTool) Description() string { return "Metrics reader" }
+func (metricsTool) Execute(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
+	return input, nil
+}
+
+// logTool simulates the log_analyzer tool for selection tests.
+type logTool struct{}
+
+func (logTool) Name() string        { return "log_analyzer" }
+func (logTool) Description() string { return "Log analyzer" }
+func (logTool) Execute(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
+	return input, nil
+}
+
+func TestSelectTool_KeywordMatching(t *testing.T) {
+	reg := newTestRegistry(shellTool{}, metricsTool{}, logTool{})
+	logger := slog.Default()
+	a := New("selector", reg, logger, 5)
+
+	allowed := []string{"shell", "metrics", "log_analyzer"}
+
+	tests := []struct {
+		prompt string
+		want   string
+	}{
+		{"check disk space", "shell"},
+		{"run df -h command", "shell"},
+		{"show cpu usage", "metrics"},
+		{"check system memory", "metrics"},
+		{"analyze error logs", "log_analyzer"},
+		{"search for errors in log", "log_analyzer"},
+		{"check system load average", "metrics"},
+	}
+
+	for _, tt := range tests {
+		got := a.selectTool(allowed, tt.prompt)
+		if got != tt.want {
+			t.Errorf("selectTool(%q) = %q, want %q", tt.prompt, got, tt.want)
+		}
+	}
+}
+
+func TestSelectTool_FallbackToFirst(t *testing.T) {
+	reg := newTestRegistry(echoTool{})
+	logger := slog.Default()
+	a := New("fallback", reg, logger, 5)
+
+	// "echo" is not in toolKeywords, so fallback to first available.
+	got := a.selectTool([]string{"echo"}, "some unknown prompt")
+	if got != "echo" {
+		t.Errorf("selectTool fallback = %q, want 'echo'", got)
+	}
+}
+
+func TestBuildToolInput_Shell(t *testing.T) {
+	logger := slog.Default()
+	a := New("build-input", nil, logger, 5)
+
+	raw := a.buildToolInput("shell", "check disk space")
+	var m map[string]string
+	json.Unmarshal(raw, &m)
+
+	if m["command"] != "df -h" {
+		t.Errorf("shell input command = %q, want 'df -h'", m["command"])
+	}
+}
+
+func TestBuildToolInput_Metrics(t *testing.T) {
+	logger := slog.Default()
+	a := New("build-input", nil, logger, 5)
+
+	raw := a.buildToolInput("metrics", "check cpu usage")
+	var m map[string]string
+	json.Unmarshal(raw, &m)
+
+	if m["metric"] != "cpu" {
+		t.Errorf("metrics input metric = %q, want 'cpu'", m["metric"])
+	}
+}
+
+func TestBuildToolInput_LogAnalyzer(t *testing.T) {
+	logger := slog.Default()
+	a := New("build-input", nil, logger, 5)
+
+	raw := a.buildToolInput("log_analyzer", "search for errors")
+	var m map[string]interface{}
+	json.Unmarshal(raw, &m)
+
+	if m["pattern"] != "(?i)error" {
+		t.Errorf("log_analyzer pattern = %q, want '(?i)error'", m["pattern"])
+	}
+}
+
+func TestExtractCommand(t *testing.T) {
+	tests := []struct {
+		prompt string
+		want   string
+	}{
+		{"check disk space on server", "df -h"},
+		{"show memory usage", "free -h"},
+		{"check uptime", "uptime"},
+		{"list running processes", "ps aux"},
+		{"something unknown", "uptime"},
+	}
+
+	for _, tt := range tests {
+		got := extractCommand(strings.ToLower(tt.prompt))
+		if got != tt.want {
+			t.Errorf("extractCommand(%q) = %q, want %q", tt.prompt, got, tt.want)
+		}
 	}
 }

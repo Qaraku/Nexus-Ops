@@ -15,6 +15,9 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
+	"github.com/nexus-ops/nexus-ops/internal/tools/loganalyzer"
+	"github.com/nexus-ops/nexus-ops/internal/tools/metrics"
+	"github.com/nexus-ops/nexus-ops/internal/tools/shell"
 	grpctransport "github.com/nexus-ops/nexus-ops/internal/transport/grpc"
 	"github.com/nexus-ops/nexus-ops/internal/transport/ws"
 )
@@ -53,7 +56,13 @@ func main() {
 
 	// --- 3. Initialize tool registry ---
 	registry := tools.NewRegistry()
-	// TODO: Register real DevOps tools (shell, metrics, logs) here.
+
+	if cfg.Tools.Shell.Enabled {
+		registry.Register(shell.New(cfg.Tools.Shell.AllowedCommands, cfg.Tools.Shell.Timeout))
+	}
+	registry.Register(loganalyzer.New(cfg.Tools.Logs.BasePath, cfg.Tools.Logs.MaxLines))
+	registry.Register(metrics.New())
+
 	logger.Info("tool registry initialized", "tools", registry.List())
 
 	// --- 4. Initialize the engine ---

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/nexus-ops/nexus-ops/internal/tools"
@@ -55,10 +56,11 @@ func (a *Agent) Run(ctx context.Context, prompt string, allowedTools []string, e
 		}
 
 		// --- THINK ---
-		// In a real system this would call an LLM. For now, we select
-		// the first available tool as a deterministic placeholder.
-		toolName := a.selectTool(allowedTools)
-		a.emit(events, "think", fmt.Sprintf("Iteration %d: selecting tool %q", i+1, toolName), "")
+		// Select the best tool by matching prompt keywords against
+		// the allowed tool list. In a full system this would be
+		// driven by an LLM's function-calling output.
+		toolName := a.selectTool(allowedTools, prompt)
+		a.emit(events, "think", fmt.Sprintf("Iteration %d: selecting tool %q for prompt", i+1, toolName), "")
 
 		if toolName == "" {
 			a.emit(events, "reflect", "No tools available, completing with observation only", "")
@@ -66,7 +68,8 @@ func (a *Agent) Run(ctx context.Context, prompt string, allowedTools []string, e
 		}
 
 		// --- ACT ---
-		a.emit(events, "act", fmt.Sprintf("Invoking tool %q", toolName), toolName)
+		input := a.buildToolInput(toolName, prompt)
+		a.emit(events, "act", fmt.Sprintf("Invoking tool %q with input: %s", toolName, string(input)), toolName)
 
 		tool := a.registry.Get(toolName)
 		if tool == nil {
@@ -74,7 +77,6 @@ func (a *Agent) Run(ctx context.Context, prompt string, allowedTools []string, e
 			return a.result(start, false, "", fmt.Sprintf("tool %q not found", toolName))
 		}
 
-		input, _ := json.Marshal(map[string]string{"prompt": prompt})
 		output, err := tool.Execute(ctx, input)
 		if err != nil {
 			a.emit(events, "reflect", fmt.Sprintf("Tool %q returned error: %v", toolName, err), "")
@@ -96,16 +98,111 @@ func (a *Agent) Run(ctx context.Context, prompt string, allowedTools []string, e
 	return a.result(start, false, "", "max iterations reached without resolution")
 }
 
-// selectTool picks the tool to invoke. In a full implementation this
-// would be driven by an LLM's function-calling output. For now, it
-// returns the first allowed tool that exists in the registry.
-func (a *Agent) selectTool(allowed []string) string {
+// toolKeywords maps tool names to prompt keywords that indicate the
+// tool should be selected. Checked in priority order.
+var toolKeywords = map[string][]string{
+	"shell":        {"run", "exec", "command", "shell", "df", "free", "uptime", "ps", "ls", "du", "check disk", "disk space"},
+	"log_analyzer": {"log", "error", "tail", "grep", "search", "pattern", "analyze"},
+	"metrics":      {"metric", "cpu", "memory", "disk usage", "load", "system", "health", "status"},
+}
+
+// selectTool picks the best tool by matching prompt keywords against
+// the allowed tool list. Falls back to the first available tool.
+func (a *Agent) selectTool(allowed []string, prompt string) string {
+	lower := strings.ToLower(prompt)
+
+	// First pass: keyword matching.
+	for _, name := range allowed {
+		if a.registry.Get(name) == nil {
+			continue
+		}
+		if keywords, ok := toolKeywords[name]; ok {
+			for _, kw := range keywords {
+				if strings.Contains(lower, kw) {
+					return name
+				}
+			}
+		}
+	}
+
+	// Fallback: first allowed tool that exists in the registry.
 	for _, name := range allowed {
 		if a.registry.Get(name) != nil {
 			return name
 		}
 	}
 	return ""
+}
+
+// buildToolInput constructs the proper JSON input for a given tool
+// based on the task prompt. This is the "reasoning" layer that
+// translates natural-language prompts into structured tool calls.
+func (a *Agent) buildToolInput(toolName, prompt string) json.RawMessage {
+	lower := strings.ToLower(prompt)
+
+	switch toolName {
+	case "shell":
+		// Extract a command from the prompt, or infer one from keywords.
+		cmd := extractCommand(lower)
+		data, _ := json.Marshal(map[string]string{"command": cmd})
+		return data
+
+	case "log_analyzer":
+		// Default to syslog with an ERROR pattern.
+		file := "syslog"
+		pattern := ""
+		if strings.Contains(lower, "error") {
+			pattern = "(?i)error"
+		} else if strings.Contains(lower, "warn") {
+			pattern = "(?i)warn"
+		}
+		data, _ := json.Marshal(map[string]interface{}{"file": file, "pattern": pattern, "lines": 50})
+		return data
+
+	case "metrics":
+		metric := "all"
+		if strings.Contains(lower, "cpu") {
+			metric = "cpu"
+		} else if strings.Contains(lower, "memory") || strings.Contains(lower, "ram") {
+			metric = "memory"
+		} else if strings.Contains(lower, "disk") {
+			metric = "disk"
+		} else if strings.Contains(lower, "load") {
+			metric = "load"
+		}
+		data, _ := json.Marshal(map[string]string{"metric": metric})
+		return data
+	}
+
+	// Fallback: pass the prompt as-is.
+	data, _ := json.Marshal(map[string]string{"prompt": prompt})
+	return data
+}
+
+// extractCommand maps common prompt keywords to shell commands.
+func extractCommand(prompt string) string {
+	cmdMap := []struct {
+		keyword string
+		cmd     string
+	}{
+		{"disk space", "df -h"},
+		{"disk", "df -h"},
+		{"memory", "free -h"},
+		{"ram", "free -h"},
+		{"uptime", "uptime"},
+		{"process", "ps aux"},
+		{"load", "uptime"},
+		{"who", "uptime"},
+	}
+
+	for _, m := range cmdMap {
+		if strings.Contains(prompt, m.keyword) {
+			return m.cmd
+		}
+	}
+
+	// Default command.
+	return "uptime"
 }
 
 // emit sends a ReasoningEvent on the events channel without blocking.
