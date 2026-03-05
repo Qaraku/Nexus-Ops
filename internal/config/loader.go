@@ -21,7 +21,8 @@ var defaults = Config{
 		SchedulerBufferSize: 100,
 	},
 	Memory: MemoryConfig{
-		QdrantAddr:     "localhost:6334",
+		Enabled:        false,
+		QdrantAddr:     "localhost:6333",
 		CollectionName: "nexus_memory",
 		EmbeddingDim:   384,
 	},

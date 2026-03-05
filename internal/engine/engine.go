@@ -13,6 +13,7 @@ import (
 
 	"github.com/nexus-ops/nexus-ops/internal/agent"
 	"github.com/nexus-ops/nexus-ops/internal/config"
+	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/orchestrator"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
@@ -34,6 +35,7 @@ type WorkflowState struct {
 type Engine struct {
 	scheduler *orchestrator.Scheduler
 	registry  *tools.Registry
+	memStore  memory.Store // Optional RAG memory; nil disables memory features.
 	logger    *slog.Logger
 	cfg       config.OrchestratorConfig
 
@@ -42,9 +44,16 @@ type Engine struct {
 }
 
 // New creates an Engine wired with the given config, tool registry, and logger.
-func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger) *Engine {
+// memStore is optional: pass nil to disable agent memory features.
+func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, memStore ...memory.Store) *Engine {
+	var store memory.Store
+	if len(memStore) > 0 {
+		store = memStore[0]
+	}
+
 	e := &Engine{
 		registry:  registry,
+		memStore:  store,
 		logger:    logger,
 		cfg:       cfg,
 		workflows: make(map[string]*WorkflowState),
@@ -53,6 +62,9 @@ func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.L
 	// Build the agent function that the scheduler invokes per task.
 	agentFn := func(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ReasoningEvent) types.TaskResult {
 		a := agent.New(task.ID, registry, logger, 10)
+		if store != nil {
+			a.SetMemory(store)
+		}
 		return a.Run(ctx, task.Prompt, task.Tools, events)
 	}
 

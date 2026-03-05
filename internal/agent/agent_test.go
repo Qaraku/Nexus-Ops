@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
@@ -321,6 +322,163 @@ func TestExtractCommand(t *testing.T) {
 		got := extractCommand(strings.ToLower(tt.prompt))
 		if got != tt.want {
 			t.Errorf("extractCommand(%q) = %q, want %q", tt.prompt, got, tt.want)
+		}
+	}
+}
+
+// --- Memory integration tests ---
+
+func TestAgent_WithMemory_Remember(t *testing.T) {
+	reg := newTestRegistry(echoTool{})
+	store := memory.NewLocalStore(memory.NewHashEmbedder(64))
+	logger := slog.Default()
+
+	a := New("mem-agent", reg, logger, 5)
+	a.SetMemory(store)
+
+	events := make(chan types.ReasoningEvent, 100)
+	var collected []types.ReasoningEvent
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for e := range events {
+			collected = append(collected, e)
+		}
+	}()
+
+	result := a.Run(context.Background(), "check disk usage", []string{"echo"}, events)
+	close(events)
+	wg.Wait()
+
+	if !result.Success {
+		t.Fatalf("expected success, got error: %s", result.Error)
+	}
+
+	// The store should have a record saved.
+	if store.Len() != 1 {
+		t.Errorf("memory store should have 1 record, got %d", store.Len())
+	}
+
+	// There should be a "remember" event in the collected events.
+	var foundRemember bool
+	for _, ev := range collected {
+		if ev.Step == "remember" {
+			foundRemember = true
+			if !strings.Contains(ev.Content, "Saved trace to memory") {
+				t.Errorf("remember event content = %q, want 'Saved trace to memory'", ev.Content)
+			}
+		}
+	}
+	if !foundRemember {
+		t.Error("expected a 'remember' event, none found")
+	}
+}
+
+func TestAgent_WithMemory_Recall(t *testing.T) {
+	reg := newTestRegistry(echoTool{})
+	embedder := memory.NewHashEmbedder(128)
+	store := memory.NewLocalStore(embedder)
+	logger := slog.Default()
+
+	// Pre-populate memory with a previous result.
+	store.Save(context.Background(), memory.Record{
+		ID:        "prev-1",
+		Text:      "Task: check disk space usage | Tool: shell | Result: 62% used",
+		AgentID:   "sre-disk",
+		Tool:      "shell",
+		CreatedAt: time.Now().Add(-1 * time.Hour),
+	})
+
+	a := New("recall-agent", reg, logger, 5)
+	a.SetMemory(store)
+
+	events := make(chan types.ReasoningEvent, 100)
+	var collected []types.ReasoningEvent
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for e := range events {
+			collected = append(collected, e)
+		}
+	}()
+
+	result := a.Run(context.Background(), "check disk space", []string{"echo"}, events)
+	close(events)
+	wg.Wait()
+
+	if !result.Success {
+		t.Fatalf("expected success, got error: %s", result.Error)
+	}
+
+	// There should be a "recall" event because the pre-populated record
+	// is similar to the task prompt.
+	var foundRecall bool
+	for _, ev := range collected {
+		if ev.Step == "recall" {
+			foundRecall = true
+			if !strings.Contains(ev.Content, "similar past tasks") {
+				t.Errorf("recall content = %q, want 'similar past tasks'", ev.Content)
+			}
+		}
+	}
+	if !foundRecall {
+		t.Error("expected a 'recall' event, none found")
+	}
+}
+
+func TestAgent_WithoutMemory_NoRegression(t *testing.T) {
+	// Ensure agents without memory still work exactly as before.
+	reg := newTestRegistry(echoTool{})
+	logger := slog.Default()
+
+	a := New("no-mem", reg, logger, 5)
+	// Do NOT set memory.
+
+	events := make(chan types.ReasoningEvent, 50)
+	var collected []types.ReasoningEvent
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for e := range events {
+			collected = append(collected, e)
+		}
+	}()
+
+	result := a.Run(context.Background(), "check disk", []string{"echo"}, events)
+	close(events)
+	wg.Wait()
+
+	if !result.Success {
+		t.Fatal("expected success without memory")
+	}
+
+	// Should have observe, think, act, reflect — no recall or remember.
+	for _, ev := range collected {
+		if ev.Step == "recall" || ev.Step == "remember" {
+			t.Errorf("unexpected memory event %q without memory store", ev.Step)
+		}
+	}
+}
+
+func TestTruncate(t *testing.T) {
+	tests := []struct {
+		input string
+		n     int
+		want  string
+	}{
+		{"hello", 10, "hello"},
+		{"hello world", 5, "hello..."},
+		{"", 5, ""},
+		{"abc", 3, "abc"},
+		{"abcd", 3, "abc..."},
+	}
+	for _, tt := range tests {
+		got := truncate(tt.input, tt.n)
+		if got != tt.want {
+			t.Errorf("truncate(%q, %d) = %q, want %q", tt.input, tt.n, got, tt.want)
 		}
 	}
 }

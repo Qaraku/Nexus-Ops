@@ -40,10 +40,12 @@ type StepStyle struct {
 
 // StepStyles defines the visual style for each agent reasoning step.
 var StepStyles = map[string]StepStyle{
-	"observe": {Color: Cyan, Icon: "👁 ", Label: "OBSERVE"},
-	"think":   {Color: Yellow, Icon: "🧠", Label: "THINK"},
-	"act":     {Color: Green, Icon: "⚡", Label: "ACT"},
-	"reflect": {Color: Magenta, Icon: "💭", Label: "REFLECT"},
+	"observe":  {Color: Cyan, Icon: "👁 ", Label: "OBSERVE"},
+	"think":    {Color: Yellow, Icon: "🧠", Label: "THINK"},
+	"act":      {Color: Green, Icon: "⚡", Label: "ACT"},
+	"reflect":  {Color: Magenta, Icon: "💭", Label: "REFLECT"},
+	"recall":   {Color: Blue, Icon: "🔍", Label: "RECALL"},
+	"remember": {Color: Cyan, Icon: "💾", Label: "REMEMBER"},
 }
 
 // EventData holds the fields needed to render a reasoning event.

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
@@ -23,7 +24,8 @@ type Agent struct {
 	id       string
 	registry *tools.Registry
 	logger   *slog.Logger
-	maxIter  int // Maximum reasoning iterations before forced termination.
+	maxIter  int          // Maximum reasoning iterations before forced termination.
+	memory   memory.Store // Optional RAG memory store; nil disables recall/remember.
 }
 
 // New creates an Agent with the given ID, tool registry, and logger.
@@ -40,6 +42,13 @@ func New(id string, registry *tools.Registry, logger *slog.Logger, maxIter int) 
 	}
 }
 
+// SetMemory attaches a memory store to the agent, enabling the
+// recall (search past tasks) and remember (save results) steps.
+// If store is nil, memory features are disabled.
+func (a *Agent) SetMemory(store memory.Store) {
+	a.memory = store
+}
+
 // Run executes the agent's reasoning loop for the given task prompt
 // and allowed tool set. Reasoning events are emitted on the events
 // channel at each sub-step. The function blocks until the task is
@@ -48,6 +57,10 @@ func (a *Agent) Run(ctx context.Context, prompt string, allowedTools []string, e
 	start := time.Now()
 
 	a.emit(events, "observe", fmt.Sprintf("Received task: %s", prompt), "")
+
+	// --- RECALL ---
+	// Search memory for similar past tasks to provide context.
+	a.recall(ctx, prompt, events)
 
 	for i := 0; i < a.maxIter; i++ {
 		// Check for cancellation at the top of each iteration.
@@ -87,6 +100,10 @@ func (a *Agent) Run(ctx context.Context, prompt string, allowedTools []string, e
 
 		// --- REFLECT ---
 		a.emit(events, "reflect", fmt.Sprintf("Tool %q returned: %s", toolName, string(output)), "")
+
+		// --- REMEMBER ---
+		// Save successful result to memory for future recall.
+		a.remember(ctx, prompt, toolName, string(output), events)
 
 		// For this phase, one successful tool call completes the task.
 		// Future iterations will add LLM-driven "should I continue?" logic.
@@ -203,6 +220,61 @@ func extractCommand(prompt string) string {
 
 	// Default command.
 	return "uptime"
+}
+
+// recall searches memory for similar past tasks and emits a "recall" event
+// with the results. Skipped if no memory store is configured.
+func (a *Agent) recall(ctx context.Context, prompt string, events chan<- types.ReasoningEvent) {
+	if a.memory == nil {
+		return
+	}
+
+	recalled, err := a.memory.Search(ctx, prompt, 3)
+	if err != nil {
+		a.logger.Warn("memory recall failed", "error", err)
+		return
+	}
+	if len(recalled) == 0 {
+		return
+	}
+
+	var summary strings.Builder
+	for _, r := range recalled {
+		fmt.Fprintf(&summary, "  [%.0f%% match] %s\n", r.Score*100, truncate(r.Text, 200))
+	}
+	a.emit(events, "recall", fmt.Sprintf("Found %d similar past tasks:\n%s", len(recalled), summary.String()), "")
+}
+
+// remember saves the current task result to memory for future recall.
+// Skipped if no memory store is configured or the save fails (non-fatal).
+func (a *Agent) remember(ctx context.Context, prompt, toolName, output string, events chan<- types.ReasoningEvent) {
+	if a.memory == nil {
+		return
+	}
+
+	rec := memory.Record{
+		ID:        memory.NewUUID(),
+		Text:      fmt.Sprintf("Task: %s | Tool: %s | Result: %s", prompt, toolName, truncate(output, 500)),
+		AgentID:   a.id,
+		TaskID:    a.id,
+		Tool:      toolName,
+		CreatedAt: time.Now(),
+	}
+
+	if err := a.memory.Save(ctx, rec); err != nil {
+		a.logger.Warn("memory save failed", "error", err)
+		return
+	}
+
+	a.emit(events, "remember", fmt.Sprintf("Saved trace to memory: %s", rec.ID), "")
+}
+
+// truncate caps a string at n characters, appending "..." if truncated.
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }
 
 // emit sends a ReasoningEvent on the events channel without blocking.

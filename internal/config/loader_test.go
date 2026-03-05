@@ -43,7 +43,7 @@ orchestrator:
 	}
 
 	// Defaults should be preserved for fields not overridden.
-	if cfg.Memory.QdrantAddr != "localhost:6334" {
+	if cfg.Memory.QdrantAddr != "localhost:6333" {
 		t.Errorf("QdrantAddr = %q, want default", cfg.Memory.QdrantAddr)
 	}
 	if cfg.Tools.Shell.Enabled != true {

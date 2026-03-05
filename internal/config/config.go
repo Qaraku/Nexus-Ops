@@ -28,6 +28,7 @@ type OrchestratorConfig struct {
 
 // MemoryConfig holds connection details for the vector database.
 type MemoryConfig struct {
+	Enabled        bool   `yaml:"enabled"`
 	QdrantAddr     string `yaml:"qdrant_addr"`
 	CollectionName string `yaml:"collection_name"`
 	EmbeddingDim   int    `yaml:"embedding_dim"`

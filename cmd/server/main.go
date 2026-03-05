@@ -14,6 +14,7 @@ import (
 
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
+	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/internal/tools/loganalyzer"
 	"github.com/nexus-ops/nexus-ops/internal/tools/metrics"
@@ -65,10 +66,28 @@ func main() {
 
 	logger.Info("tool registry initialized", "tools", registry.List())
 
-	// --- 4. Initialize the engine ---
-	eng := engine.New(cfg.Orchestrator, registry, logger)
+	// --- 4. Initialize memory store (optional) ---
+	var memStore memory.Store
+	if cfg.Memory.Enabled {
+		embedder := memory.NewHashEmbedder(cfg.Memory.EmbeddingDim)
+		client := memory.NewQdrantClient(cfg.Memory.QdrantAddr, cfg.Memory.CollectionName)
+		vs, err := memory.NewVectorStore(embedder, client, logger)
+		if err != nil {
+			logger.Warn("memory store unavailable, running without RAG", "error", err)
+		} else {
+			memStore = vs
+			logger.Info("memory store initialized",
+				"qdrant", cfg.Memory.QdrantAddr,
+				"collection", cfg.Memory.CollectionName,
+				"dim", cfg.Memory.EmbeddingDim,
+			)
+		}
+	}
 
-	// --- 5. Start gRPC server ---
+	// --- 5. Initialize the engine ---
+	eng := engine.New(cfg.Orchestrator, registry, logger, memStore)
+
+	// --- 6. Start gRPC server ---
 	grpcSrv := grpctransport.NewServer(eng, logger)
 	go func() {
 		if err := grpcSrv.Serve(cfg.Server.GRPCPort); err != nil {
@@ -77,7 +96,7 @@ func main() {
 		}
 	}()
 
-	// --- 6. Start WebSocket gateway ---
+	// --- 7. Start WebSocket gateway ---
 	wsGateway := ws.NewGateway(eng, logger)
 	go func() {
 		if err := wsGateway.Serve(cfg.Server.WSPort); err != nil {
@@ -91,7 +110,7 @@ func main() {
 		"ws", fmt.Sprintf(":%d", cfg.Server.WSPort),
 	)
 
-	// --- 7. Block on OS signal for graceful shutdown ---
+	// --- 8. Block on OS signal for graceful shutdown ---
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	<-ctx.Done()
@@ -99,5 +118,8 @@ func main() {
 	logger.Info("shutdown signal received, draining connections...")
 	grpcSrv.GracefulStop()
 	wsGateway.Shutdown(context.Background())
+	if memStore != nil {
+		memStore.Close()
+	}
 	logger.Info("nexus-ops server stopped")
 }
