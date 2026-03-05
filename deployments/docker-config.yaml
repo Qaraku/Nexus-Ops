@@ -1,0 +1,39 @@
+# Docker-specific configuration for Nexus-Ops engine.
+# Mounted into the container at /etc/nexus-ops/config.yaml
+# via docker-compose.yaml.
+
+server:
+  grpc_port: 50051
+  ws_port: 8080
+  log_level: "info"
+
+orchestrator:
+  max_concurrent_agents: 10
+  workflow_timeout: "5m"
+  scheduler_buffer_size: 100
+
+memory:
+  enabled: true
+  qdrant_addr: "qdrant:6333"        # Docker service name resolution
+  collection_name: "nexus_memory"
+  embedding_dim: 384
+
+tools:
+  shell:
+    enabled: true
+    allowed_commands:
+      - "cat"
+      - "grep"
+      - "tail"
+      - "head"
+      - "df"
+      - "uptime"
+      - "ps"
+      - "free"
+    timeout: "30s"
+  metrics:
+    prometheus_url: "http://prometheus:9090"
+    timeout: "10s"
+  logs:
+    base_path: "/var/log"
+    max_lines: 1000

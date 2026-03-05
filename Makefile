@@ -1,4 +1,5 @@
-.PHONY: build run test lint clean proto
+.PHONY: build run test lint clean proto \
+       docker-build docker-up docker-down docker-logs
 
 # Binary output directory
 BIN_DIR := bin
@@ -8,6 +9,10 @@ CLI_BIN := $(BIN_DIR)/nexus-cli
 # Go build flags
 LDFLAGS := -s -w
 GO := go
+
+# Docker image tag
+IMAGE_NAME := nexus-ops
+IMAGE_TAG  := latest
 
 ## build: Compile server and CLI binaries
 build:
@@ -23,17 +28,43 @@ run: build
 test:
 	$(GO) test -race -cover ./...
 
+## test-cover: Generate HTML coverage report
+test-cover:
+	$(GO) test -race -coverprofile=coverage.out ./...
+	$(GO) tool cover -html=coverage.out -o coverage.html
+	@echo "Coverage report: coverage.html"
+
 ## lint: Run golangci-lint
 lint:
 	golangci-lint run ./...
+
+## vet: Run go vet on all packages
+vet:
+	$(GO) vet ./...
 
 ## proto: Generate Go code from protobuf definitions
 proto:
 	protoc --go_out=. --go-grpc_out=. api/proto/*.proto
 
+## docker-build: Build the Docker image
+docker-build:
+	docker build -t $(IMAGE_NAME):$(IMAGE_TAG) .
+
+## docker-up: Start the full stack (server + Qdrant) via compose
+docker-up:
+	docker compose up --build -d
+
+## docker-down: Stop and remove compose stack
+docker-down:
+	docker compose down -v
+
+## docker-logs: Tail compose logs
+docker-logs:
+	docker compose logs -f
+
 ## clean: Remove build artifacts
 clean:
-	rm -rf $(BIN_DIR) tmp/
+	rm -rf $(BIN_DIR) tmp/ coverage.out coverage.html
 
 ## help: Print this help message
 help:

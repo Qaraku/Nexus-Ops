@@ -36,5 +36,8 @@ Thumbs.db
 dist/
 tmp/
 
-# Vendor (we use modules)
-vendor/
+# Vendor (commit vendor/ for reproducible builds)
+# vendor/
+
+# Docker
+docker-compose.override.yaml
