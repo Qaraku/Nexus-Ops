@@ -25,11 +25,11 @@ type Input struct {
 
 // Output is the aggregated metrics result.
 type Output struct {
-	CPU    *CPUInfo    `json:"cpu,omitempty"`
-	Memory *MemInfo    `json:"memory,omitempty"`
-	Disk   *DiskInfo   `json:"disk,omitempty"`
-	Load   *LoadInfo   `json:"load,omitempty"`
-	GoInfo *GoRuntime  `json:"go_runtime,omitempty"`
+	CPU    *CPUInfo   `json:"cpu,omitempty"`
+	Memory *MemInfo   `json:"memory,omitempty"`
+	Disk   *DiskInfo  `json:"disk,omitempty"`
+	Load   *LoadInfo  `json:"load,omitempty"`
+	GoInfo *GoRuntime `json:"go_runtime,omitempty"`
 }
 
 // CPUInfo holds CPU information parsed from /proc/stat.
