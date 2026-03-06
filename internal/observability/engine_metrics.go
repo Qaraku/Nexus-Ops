@@ -34,6 +34,17 @@ type EngineMetrics struct {
 	// ActiveWorkflows tracks the number of currently running workflows.
 	// (Technically a gauge, modeled as counter with inc/dec for simplicity.)
 	ActiveWorkflows *Counter
+
+	// RateLimited counts requests rejected by the rate limiter, labeled by method.
+	RateLimited *Counter
+
+	// CircuitBreakerTrips counts the number of times a circuit breaker
+	// has tripped from Closed to Open, labeled by breaker name.
+	CircuitBreakerTrips *Counter
+
+	// CircuitBreakerRejections counts requests rejected because the
+	// circuit breaker was open, labeled by breaker name.
+	CircuitBreakerRejections *Counter
 }
 
 // NewEngineMetrics registers all engine metrics and returns the collection.
@@ -81,6 +92,18 @@ func NewEngineMetrics() *EngineMetrics {
 		ActiveWorkflows: r.MustRegisterCounter(
 			"nexus_active_workflows",
 			"Number of currently running workflows",
+		),
+		RateLimited: r.MustRegisterCounter(
+			"nexus_rate_limited_total",
+			"Total requests rejected by the rate limiter, labeled by method",
+		),
+		CircuitBreakerTrips: r.MustRegisterCounter(
+			"nexus_circuit_breaker_trips_total",
+			"Total circuit breaker trips from Closed to Open, labeled by name",
+		),
+		CircuitBreakerRejections: r.MustRegisterCounter(
+			"nexus_circuit_breaker_rejections_total",
+			"Total requests rejected by an open circuit breaker, labeled by name",
 		),
 	}
 }

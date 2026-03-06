@@ -15,12 +15,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nexus-ops/nexus-ops/internal/circuitbreaker"
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
 	"github.com/nexus-ops/nexus-ops/internal/health"
 	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/middleware"
 	"github.com/nexus-ops/nexus-ops/internal/observability"
+	"github.com/nexus-ops/nexus-ops/internal/ratelimit"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/internal/tools/loganalyzer"
 	"github.com/nexus-ops/nexus-ops/internal/tools/metrics"
@@ -96,8 +98,52 @@ func main() {
 	engineMetrics := observability.NewEngineMetrics()
 	logger.Info("observability metrics registered")
 
+	// --- 5a. Initialize rate limiter ---
+	rlRate := cfg.RateLimit.Rate
+	if rlRate <= 0 {
+		rlRate = 100 // default: 100 req/s
+	}
+	rlBurst := cfg.RateLimit.Burst
+	if rlBurst <= 0 {
+		rlBurst = 200 // default: burst of 200
+	}
+	limiter := ratelimit.New(rlRate, rlBurst)
+	logger.Info("rate limiter initialized", "rate", rlRate, "burst", rlBurst)
+
+	onReject := func(method string) {
+		engineMetrics.RateLimited.Inc("method", method)
+	}
+
 	// --- 6. Initialize the engine ---
 	eng := engine.New(cfg.Orchestrator, registry, logger, memStore)
+
+	// --- 6a. Initialize circuit breaker for tool execution ---
+	cbMaxFail := cfg.CircuitBreaker.MaxFailures
+	if cbMaxFail <= 0 {
+		cbMaxFail = 5
+	}
+	cbTimeout := cfg.CircuitBreaker.Timeout
+	if cbTimeout <= 0 {
+		cbTimeout = 30 * time.Second
+	}
+	toolBreaker := circuitbreaker.New(circuitbreaker.Config{
+		MaxFailures: cbMaxFail,
+		Timeout:     cbTimeout,
+		OnStateChange: func(from, to circuitbreaker.State) {
+			logger.Warn("circuit breaker state change",
+				"from", from.String(),
+				"to", to.String(),
+			)
+			if to == circuitbreaker.Open {
+				engineMetrics.CircuitBreakerTrips.Inc("name", "tools")
+			}
+		},
+	})
+	eng.SetCircuitBreaker(toolBreaker)
+	eng.OnCircuitReject(func() {
+		engineMetrics.CircuitBreakerRejections.Inc("name", "tools")
+	})
+	logger.Info("circuit breaker initialized", "max_failures", cbMaxFail, "timeout", cbTimeout)
 
 	// --- 7. Start health server (liveness + readiness + metrics) ---
 	healthSrv := health.New(logger)
@@ -134,8 +180,14 @@ func main() {
 
 	// --- 8. Start gRPC server with interceptors ---
 	grpcSrv := grpctransport.NewServer(eng, logger,
-		grpc.ChainUnaryInterceptor(middleware.UnaryRequestID(logger)),
-		grpc.ChainStreamInterceptor(middleware.StreamRequestID(logger)),
+		grpc.ChainUnaryInterceptor(
+			middleware.UnaryRateLimit(limiter, logger, onReject),
+			middleware.UnaryRequestID(logger),
+		),
+		grpc.ChainStreamInterceptor(
+			middleware.StreamRateLimit(limiter, logger, onReject),
+			middleware.StreamRequestID(logger),
+		),
 	)
 	go func() {
 		if err := grpcSrv.Serve(cfg.Server.GRPCPort); err != nil {

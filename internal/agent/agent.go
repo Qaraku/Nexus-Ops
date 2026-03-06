@@ -7,11 +7,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
+	"github.com/nexus-ops/nexus-ops/internal/circuitbreaker"
 	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
@@ -21,11 +23,13 @@ import (
 // cycling through an observe → think → act → reflect loop. Each
 // agent runs as an independent goroutine with its own context.
 type Agent struct {
-	id       string
-	registry *tools.Registry
-	logger   *slog.Logger
-	maxIter  int          // Maximum reasoning iterations before forced termination.
-	memory   memory.Store // Optional RAG memory store; nil disables recall/remember.
+	id             string
+	registry       *tools.Registry
+	logger         *slog.Logger
+	maxIter        int                    // Maximum reasoning iterations before forced termination.
+	memory         memory.Store           // Optional RAG memory store; nil disables recall/remember.
+	breaker        *circuitbreaker.Breaker // Optional circuit breaker for tool execution.
+	onCircuitReject func()                // Called when a tool call is rejected by an open breaker.
 }
 
 // New creates an Agent with the given ID, tool registry, and logger.
@@ -47,6 +51,19 @@ func New(id string, registry *tools.Registry, logger *slog.Logger, maxIter int) 
 // If store is nil, memory features are disabled.
 func (a *Agent) SetMemory(store memory.Store) {
 	a.memory = store
+}
+
+// SetCircuitBreaker attaches a circuit breaker to the agent. When set,
+// all tool executions are wrapped by the breaker. If the breaker is
+// open, tool calls are short-circuited with an error.
+func (a *Agent) SetCircuitBreaker(cb *circuitbreaker.Breaker) {
+	a.breaker = cb
+}
+
+// OnCircuitReject sets a callback invoked each time a tool execution is
+// rejected because the circuit breaker is open.
+func (a *Agent) OnCircuitReject(fn func()) {
+	a.onCircuitReject = fn
 }
 
 // Run executes the agent's reasoning loop for the given task prompt
@@ -90,9 +107,28 @@ func (a *Agent) Run(ctx context.Context, prompt string, allowedTools []string, e
 			return a.result(start, false, "", fmt.Sprintf("tool %q not found", toolName))
 		}
 
-		output, err := tool.Execute(ctx, input)
-		if err != nil {
-			a.emit(events, "reflect", fmt.Sprintf("Tool %q returned error: %v", toolName, err), "")
+		var output json.RawMessage
+		var execErr error
+
+		if a.breaker != nil {
+			execErr = a.breaker.Execute(func() error {
+				var e error
+				output, e = tool.Execute(ctx, input)
+				return e
+			})
+		} else {
+			output, execErr = tool.Execute(ctx, input)
+		}
+
+		if execErr != nil {
+			if errors.Is(execErr, circuitbreaker.ErrOpen) {
+				a.emit(events, "reflect", fmt.Sprintf("Circuit breaker open for tool %q, skipping", toolName), "")
+				if a.onCircuitReject != nil {
+					a.onCircuitReject()
+				}
+			} else {
+				a.emit(events, "reflect", fmt.Sprintf("Tool %q returned error: %v", toolName, execErr), "")
+			}
 			// Tool errors are not necessarily fatal; the agent may retry
 			// with a different approach on the next iteration.
 			continue

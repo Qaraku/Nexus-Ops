@@ -6,10 +6,12 @@ import "time"
 
 // Config is the top-level configuration structure for the Nexus-Ops engine.
 type Config struct {
-	Server       ServerConfig       `yaml:"server"`
-	Orchestrator OrchestratorConfig `yaml:"orchestrator"`
-	Memory       MemoryConfig       `yaml:"memory"`
-	Tools        ToolsConfig        `yaml:"tools"`
+	Server         ServerConfig         `yaml:"server"`
+	Orchestrator   OrchestratorConfig   `yaml:"orchestrator"`
+	Memory         MemoryConfig         `yaml:"memory"`
+	Tools          ToolsConfig          `yaml:"tools"`
+	RateLimit      RateLimitConfig      `yaml:"rate_limit"`
+	CircuitBreaker CircuitBreakerConfig `yaml:"circuit_breaker"`
 }
 
 // ServerConfig holds network-level settings for the transport layer.
@@ -59,4 +61,21 @@ type MetricsToolConfig struct {
 type LogsToolConfig struct {
 	BasePath string `yaml:"base_path"`
 	MaxLines int    `yaml:"max_lines"`
+}
+
+// RateLimitConfig controls the global token-bucket rate limiter
+// protecting gRPC and HTTP ingress endpoints.
+type RateLimitConfig struct {
+	// Rate is the number of tokens replenished per second.
+	Rate float64 `yaml:"rate"`
+	// Burst is the maximum number of tokens the bucket can hold.
+	Burst int `yaml:"burst"`
+}
+
+// CircuitBreakerConfig controls the tool-execution circuit breaker.
+type CircuitBreakerConfig struct {
+	// MaxFailures is the consecutive failure count that trips the breaker.
+	MaxFailures int `yaml:"max_failures"`
+	// Timeout is how long the breaker stays open before allowing a probe.
+	Timeout time.Duration `yaml:"timeout"`
 }

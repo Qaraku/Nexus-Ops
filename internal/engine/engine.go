@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nexus-ops/nexus-ops/internal/agent"
+	"github.com/nexus-ops/nexus-ops/internal/circuitbreaker"
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/orchestrator"
@@ -33,11 +34,13 @@ type WorkflowState struct {
 // Engine is the top-level coordinator that manages workflow submissions,
 // routes events to subscribers, and tracks workflow lifecycle.
 type Engine struct {
-	scheduler *orchestrator.Scheduler
-	registry  *tools.Registry
-	memStore  memory.Store // Optional RAG memory; nil disables memory features.
-	logger    *slog.Logger
-	cfg       config.OrchestratorConfig
+	scheduler        *orchestrator.Scheduler
+	registry         *tools.Registry
+	memStore         memory.Store           // Optional RAG memory; nil disables memory features.
+	breaker          *circuitbreaker.Breaker // Optional circuit breaker for tool execution.
+	onCircuitReject  func()                 // Called when an agent tool call is rejected by open breaker.
+	logger           *slog.Logger
+	cfg              config.OrchestratorConfig
 
 	mu        sync.RWMutex
 	workflows map[string]*WorkflowState
@@ -65,6 +68,12 @@ func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.L
 		if store != nil {
 			a.SetMemory(store)
 		}
+		if e.breaker != nil {
+			a.SetCircuitBreaker(e.breaker)
+		}
+		if e.onCircuitReject != nil {
+			a.OnCircuitReject(e.onCircuitReject)
+		}
 		return a.Run(ctx, task.Prompt, task.Tools, events)
 	}
 
@@ -76,6 +85,19 @@ func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.L
 	)
 
 	return e
+}
+
+// SetCircuitBreaker attaches a circuit breaker that will be propagated
+// to all agents created by the engine. Must be called before submitting
+// workflows.
+func (e *Engine) SetCircuitBreaker(cb *circuitbreaker.Breaker) {
+	e.breaker = cb
+}
+
+// OnCircuitReject sets a callback invoked each time an agent's tool
+// execution is rejected by an open circuit breaker.
+func (e *Engine) OnCircuitReject(fn func()) {
+	e.onCircuitReject = fn
 }
 
 // SubmitWorkflow parses the YAML definition, registers the workflow, and

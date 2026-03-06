@@ -36,3 +36,11 @@ tools:
   logs:
     base_path: "/var/log"
     max_lines: 1000
+
+rate_limit:
+  rate: 100         # tokens per second
+  burst: 200        # max burst size
+
+circuit_breaker:
+  max_failures: 5   # consecutive failures before tripping
+  timeout: "30s"    # cool-down before half-open probe
