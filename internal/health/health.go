@@ -20,10 +20,10 @@ type ReadinessChecker func(ctx context.Context) error
 
 // Server exposes /healthz (liveness) and /readyz (readiness) over HTTP.
 type Server struct {
-	logger  *slog.Logger
-	server  *http.Server
-	mu      sync.RWMutex
-	checks  map[string]ReadinessChecker
+	logger *slog.Logger
+	server *http.Server
+	mu     sync.RWMutex
+	checks map[string]ReadinessChecker
 }
 
 // New creates a health Server. Register readiness checks with AddCheck

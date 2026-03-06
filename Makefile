@@ -1,4 +1,4 @@
-.PHONY: build run test lint clean proto \
+.PHONY: build run test test-integration bench lint clean proto \
        docker-build docker-up docker-down docker-logs
 
 # Binary output directory
@@ -27,6 +27,14 @@ run: build
 ## test: Run all tests with race detector
 test:
 	$(GO) test -race -cover ./...
+
+## test-integration: Run integration tests only
+test-integration:
+	$(GO) test -race -count=1 -v ./test/integration/...
+
+## bench: Run all benchmarks (3 iterations, report allocs)
+bench:
+	$(GO) test -bench=. -benchmem -count=3 -run=^$$ ./internal/engine/ ./internal/observability/ ./internal/orchestrator/
 
 ## test-cover: Generate HTML coverage report
 test-cover:
