@@ -32,8 +32,10 @@ type handler struct {
 }
 
 // NewServer creates a gRPC server with the engine wired in.
-func NewServer(eng *engine.Engine, logger *slog.Logger) *Server {
-	srv := grpc.NewServer()
+// Optional grpc.ServerOption values (e.g., interceptors) are forwarded
+// to the underlying gRPC server constructor.
+func NewServer(eng *engine.Engine, logger *slog.Logger, opts ...grpc.ServerOption) *Server {
+	srv := grpc.NewServer(opts...)
 	h := &handler{engine: eng, logger: logger}
 	pb.RegisterNexusEngineServer(srv, h)
 

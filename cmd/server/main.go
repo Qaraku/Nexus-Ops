@@ -1,6 +1,7 @@
 // Package main is the entry point for the Nexus-Ops engine server.
 // It initializes configuration, wires dependencies, and starts the
-// gRPC control plane and WebSocket streaming gateway.
+// gRPC control plane, WebSocket streaming gateway, health probes,
+// and Prometheus metrics endpoint.
 package main
 
 import (
@@ -8,19 +9,25 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
+	"github.com/nexus-ops/nexus-ops/internal/health"
 	"github.com/nexus-ops/nexus-ops/internal/memory"
+	"github.com/nexus-ops/nexus-ops/internal/middleware"
+	"github.com/nexus-ops/nexus-ops/internal/observability"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/internal/tools/loganalyzer"
 	"github.com/nexus-ops/nexus-ops/internal/tools/metrics"
 	"github.com/nexus-ops/nexus-ops/internal/tools/shell"
 	grpctransport "github.com/nexus-ops/nexus-ops/internal/transport/grpc"
 	"github.com/nexus-ops/nexus-ops/internal/transport/ws"
+	"google.golang.org/grpc"
 )
 
 func main() {
@@ -52,6 +59,7 @@ func main() {
 	logger.Info("nexus-ops server starting",
 		"grpc_port", cfg.Server.GRPCPort,
 		"ws_port", cfg.Server.WSPort,
+		"health_port", cfg.Server.HealthPort,
 		"max_agents", cfg.Orchestrator.MaxConcurrentAgents,
 	)
 
@@ -84,11 +92,51 @@ func main() {
 		}
 	}
 
-	// --- 5. Initialize the engine ---
+	// --- 5. Initialize observability ---
+	engineMetrics := observability.NewEngineMetrics()
+	logger.Info("observability metrics registered")
+
+	// --- 6. Initialize the engine ---
 	eng := engine.New(cfg.Orchestrator, registry, logger, memStore)
 
-	// --- 6. Start gRPC server ---
-	grpcSrv := grpctransport.NewServer(eng, logger)
+	// --- 7. Start health server (liveness + readiness + metrics) ---
+	healthSrv := health.New(logger)
+
+	// Readiness check: Qdrant availability (if memory is enabled).
+	if memStore != nil {
+		healthSrv.AddCheck("qdrant", func(ctx context.Context) error {
+			_, err := http.Get(fmt.Sprintf("http://%s/readyz", cfg.Memory.QdrantAddr))
+			return err
+		})
+	}
+
+	go func() {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+			healthSrv.HandleLiveness(w, r)
+		})
+		mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+			healthSrv.HandleReadiness(w, r)
+		})
+		mux.HandleFunc("/metrics", engineMetrics.Registry.Handler())
+
+		srv := &http.Server{
+			Addr:         fmt.Sprintf(":%d", cfg.Server.HealthPort),
+			Handler:      mux,
+			ReadTimeout:  5 * time.Second,
+			WriteTimeout: 5 * time.Second,
+		}
+		logger.Info("health+metrics server listening", "port", cfg.Server.HealthPort)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			logger.Error("health server error", "error", err)
+		}
+	}()
+
+	// --- 8. Start gRPC server with interceptors ---
+	grpcSrv := grpctransport.NewServer(eng, logger,
+		grpc.ChainUnaryInterceptor(middleware.UnaryRequestID(logger)),
+		grpc.ChainStreamInterceptor(middleware.StreamRequestID(logger)),
+	)
 	go func() {
 		if err := grpcSrv.Serve(cfg.Server.GRPCPort); err != nil {
 			logger.Error("gRPC server error", "error", err)
@@ -96,7 +144,7 @@ func main() {
 		}
 	}()
 
-	// --- 7. Start WebSocket gateway ---
+	// --- 9. Start WebSocket gateway ---
 	wsGateway := ws.NewGateway(eng, logger)
 	go func() {
 		if err := wsGateway.Serve(cfg.Server.WSPort); err != nil {
@@ -108,9 +156,10 @@ func main() {
 	logger.Info("nexus-ops server ready",
 		"grpc", fmt.Sprintf(":%d", cfg.Server.GRPCPort),
 		"ws", fmt.Sprintf(":%d", cfg.Server.WSPort),
+		"health", fmt.Sprintf(":%d", cfg.Server.HealthPort),
 	)
 
-	// --- 8. Block on OS signal for graceful shutdown ---
+	// --- 10. Block on OS signal for graceful shutdown ---
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	<-ctx.Done()

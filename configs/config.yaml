@@ -3,6 +3,7 @@
 server:
   grpc_port: 50051
   ws_port: 8080
+  health_port: 8086   # liveness, readiness & /metrics endpoint
   log_level: "info"   # debug | info | warn | error
 
 orchestrator:

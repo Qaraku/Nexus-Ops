@@ -11,9 +11,10 @@ import (
 // Default values applied when the YAML file omits a field.
 var defaults = Config{
 	Server: ServerConfig{
-		GRPCPort: 50051,
-		WSPort:   8080,
-		LogLevel: "info",
+		GRPCPort:   50051,
+		WSPort:     8080,
+		HealthPort: 8086,
+		LogLevel:   "info",
 	},
 	Orchestrator: OrchestratorConfig{
 		MaxConcurrentAgents: 10,
@@ -75,6 +76,9 @@ func (c *Config) validate() error {
 	}
 	if c.Server.WSPort <= 0 || c.Server.WSPort > 65535 {
 		return fmt.Errorf("invalid ws_port: %d", c.Server.WSPort)
+	}
+	if c.Server.HealthPort <= 0 || c.Server.HealthPort > 65535 {
+		return fmt.Errorf("invalid health_port: %d", c.Server.HealthPort)
 	}
 	if c.Orchestrator.MaxConcurrentAgents <= 0 {
 		return fmt.Errorf("max_concurrent_agents must be > 0")

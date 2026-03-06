@@ -14,9 +14,10 @@ type Config struct {
 
 // ServerConfig holds network-level settings for the transport layer.
 type ServerConfig struct {
-	GRPCPort int    `yaml:"grpc_port"`
-	WSPort   int    `yaml:"ws_port"`
-	LogLevel string `yaml:"log_level"`
+	GRPCPort   int    `yaml:"grpc_port"`
+	WSPort     int    `yaml:"ws_port"`
+	HealthPort int    `yaml:"health_port"`
+	LogLevel   string `yaml:"log_level"`
 }
 
 // OrchestratorConfig controls the agent scheduler and workflow engine.

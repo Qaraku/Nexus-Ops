@@ -32,8 +32,8 @@ COPY --from=builder /bin/nexus-server /nexus-server
 # Copy default configuration
 COPY configs/config.yaml /etc/nexus-ops/config.yaml
 
-# Expose gRPC and WebSocket ports
-EXPOSE 50051 8080
+# Expose gRPC, WebSocket, and health/metrics ports
+EXPOSE 50051 8080 8086
 
 ENTRYPOINT ["/nexus-server"]
 CMD ["--config", "/etc/nexus-ops/config.yaml"]

@@ -5,6 +5,7 @@
 server:
   grpc_port: 50051
   ws_port: 8080
+  health_port: 8086
   log_level: "info"
 
 orchestrator:
