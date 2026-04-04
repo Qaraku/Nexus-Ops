@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -12,15 +13,20 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// mockAgent simulates an agent that completes successfully after a short delay.
-func mockAgent(delay time.Duration) AgentFunc {
-	return func(ctx context.Context, task TaskDef, events chan<- types.ReasoningEvent) types.TaskResult {
+func normalizeWorkflowYAML(s string) []byte {
+	// YAML indentation must use spaces; these fixtures occasionally include tabs.
+	return []byte(strings.ReplaceAll(s, "\t", "  "))
+}
+
+// mockExecutor simulates an executor that completes successfully after a short delay.
+func mockExecutor(delay time.Duration) ExecutorFunc {
+	return func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
 		start := time.Now()
 
-		// Emit a reasoning event.
-		events <- types.ReasoningEvent{
-			AgentID:   task.ID,
-			Step:      "think",
+		// Emit a lightweight execution event.
+		events <- types.ExecutionEvent{
+			TaskID:    task.ID,
+			Step:      "start",
 			Content:   "processing " + task.ID,
 			Timestamp: time.Now(),
 		}
@@ -28,7 +34,7 @@ func mockAgent(delay time.Duration) AgentFunc {
 		select {
 		case <-time.After(delay):
 			return types.TaskResult{
-				AgentID:  task.ID,
+				ExecutorID: task.ID,
 				TaskID:   task.ID,
 				Success:  true,
 				Output:   "done: " + task.ID,
@@ -36,7 +42,7 @@ func mockAgent(delay time.Duration) AgentFunc {
 			}
 		case <-ctx.Done():
 			return types.TaskResult{
-				AgentID:  task.ID,
+				ExecutorID: task.ID,
 				TaskID:   task.ID,
 				Success:  false,
 				Error:    ctx.Err().Error(),
@@ -51,25 +57,28 @@ func TestScheduler_LinearWorkflow(t *testing.T) {
 name: linear
 tasks:
   - id: step1
-    agent: sre
-    prompt: "first"
+    type: shell
+    payload:
+      command: "uptime"
   - id: step2
-    agent: sre
-    prompt: "second"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [step1]
   - id: step3
-    agent: sre
-    prompt: "third"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [step2]
 `
-	dag, err := ParseWorkflow([]byte(yaml))
+	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
 
 	logger := slog.Default()
-	events := make(chan types.ReasoningEvent, 100)
-	s := NewScheduler(5, 10*time.Second, mockAgent(10*time.Millisecond), logger)
+	events := make(chan types.ExecutionEvent, 100)
+	s := NewScheduler(5, 10*time.Second, 10*time.Second, mockExecutor(10*time.Millisecond), logger)
 
 	results, err := s.Run(context.Background(), dag, events)
 	if err != nil {
@@ -93,16 +102,19 @@ func TestScheduler_ParallelFanOut(t *testing.T) {
 name: parallel
 tasks:
   - id: a
-    agent: sre
-    prompt: "a"
+		type: shell
+		payload:
+			command: "uptime"
   - id: b
-    agent: sre
-    prompt: "b"
+		type: shell
+		payload:
+			command: "uptime"
   - id: c
-    agent: sre
-    prompt: "c"
+		type: shell
+		payload:
+			command: "uptime"
 `
-	dag, err := ParseWorkflow([]byte(yaml))
+	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
@@ -111,7 +123,7 @@ tasks:
 	var current int64
 
 	// Track peak concurrency.
-	trackingAgent := func(ctx context.Context, task TaskDef, events chan<- types.ReasoningEvent) types.TaskResult {
+	trackingTask := func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
 		c := atomic.AddInt64(&current, 1)
 		for {
 			old := atomic.LoadInt64(&maxConcurrent)
@@ -121,12 +133,12 @@ tasks:
 		}
 		time.Sleep(50 * time.Millisecond)
 		atomic.AddInt64(&current, -1)
-		return types.TaskResult{TaskID: task.ID, AgentID: task.ID, Success: true}
+		return types.TaskResult{TaskID: task.ID, ExecutorID: task.ID, Success: true}
 	}
 
 	logger := slog.Default()
-	events := make(chan types.ReasoningEvent, 100)
-	s := NewScheduler(10, 10*time.Second, trackingAgent, logger)
+	events := make(chan types.ExecutionEvent, 100)
+	s := NewScheduler(10, 10*time.Second, 10*time.Second, trackingTask, logger)
 
 	results, err := s.Run(context.Background(), dag, events)
 	if err != nil {
@@ -148,22 +160,27 @@ func TestScheduler_Backpressure(t *testing.T) {
 name: backpressure
 tasks:
   - id: t1
-    agent: sre
-    prompt: "1"
+		type: shell
+		payload:
+			command: "uptime"
   - id: t2
-    agent: sre
-    prompt: "2"
+		type: shell
+		payload:
+			command: "uptime"
   - id: t3
-    agent: sre
-    prompt: "3"
+		type: shell
+		payload:
+			command: "uptime"
   - id: t4
-    agent: sre
-    prompt: "4"
+		type: shell
+		payload:
+			command: "uptime"
   - id: t5
-    agent: sre
-    prompt: "5"
+		type: shell
+		payload:
+			command: "uptime"
 `
-	dag, err := ParseWorkflow([]byte(yaml))
+	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
@@ -171,7 +188,7 @@ tasks:
 	var maxConcurrent int64
 	var current int64
 
-	trackingAgent := func(ctx context.Context, task TaskDef, events chan<- types.ReasoningEvent) types.TaskResult {
+	trackingTask := func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
 		c := atomic.AddInt64(&current, 1)
 		for {
 			old := atomic.LoadInt64(&maxConcurrent)
@@ -181,12 +198,12 @@ tasks:
 		}
 		time.Sleep(30 * time.Millisecond)
 		atomic.AddInt64(&current, -1)
-		return types.TaskResult{TaskID: task.ID, AgentID: task.ID, Success: true}
+		return types.TaskResult{TaskID: task.ID, ExecutorID: task.ID, Success: true}
 	}
 
 	logger := slog.Default()
-	events := make(chan types.ReasoningEvent, 100)
-	s := NewScheduler(2, 10*time.Second, trackingAgent, logger) // max 2
+	events := make(chan types.ExecutionEvent, 100)
+	s := NewScheduler(2, 10*time.Second, 10*time.Second, trackingTask, logger) // max 2
 
 	results, err := s.Run(context.Background(), dag, events)
 	if err != nil {
@@ -207,19 +224,20 @@ func TestScheduler_EventStreaming(t *testing.T) {
 name: events-test
 tasks:
   - id: task1
-    agent: sre
-    prompt: "check"
+		type: shell
+		payload:
+			command: "uptime"
 `
-	dag, err := ParseWorkflow([]byte(yaml))
+	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
 
 	logger := slog.Default()
-	events := make(chan types.ReasoningEvent, 100)
-	s := NewScheduler(5, 10*time.Second, mockAgent(10*time.Millisecond), logger)
+	events := make(chan types.ExecutionEvent, 100)
+	s := NewScheduler(5, 10*time.Second, 10*time.Second, mockExecutor(10*time.Millisecond), logger)
 
-	var collected []types.ReasoningEvent
+	var collected []types.ExecutionEvent
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -237,10 +255,46 @@ tasks:
 		t.Fatalf("Run() error: %v", err)
 	}
 	if len(collected) == 0 {
-		t.Fatal("expected at least 1 reasoning event, got 0")
+		t.Fatal("expected at least 1 execution event, got 0")
 	}
-	if collected[0].AgentID != "task1" {
-		t.Errorf("event AgentID = %q, want %q", collected[0].AgentID, "task1")
+	if collected[0].TaskID != "task1" {
+		t.Errorf("event TaskID = %q, want %q", collected[0].TaskID, "task1")
+	}
+}
+
+func TestScheduler_TaskTimeoutOverride(t *testing.T) {
+	// Node-level timeout should override scheduler default task timeout.
+	yaml := `
+name: timeout-override
+tasks:
+  - id: slow
+    type: shell
+    payload:
+      command: "uptime"
+    timeout: "20ms"
+`
+	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
+	if err != nil {
+		t.Fatalf("ParseWorkflow() error: %v", err)
+	}
+
+	slowExec := func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+		start := time.Now()
+		select {
+		case <-time.After(200 * time.Millisecond):
+			return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: true, Duration: time.Since(start)}
+		case <-ctx.Done():
+			return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: false, Error: ctx.Err().Error(), Duration: time.Since(start)}
+		}
+	}
+
+	logger := slog.Default()
+	events := make(chan types.ExecutionEvent, 10)
+	s := NewScheduler(1, 2*time.Second, 2*time.Second, slowExec, logger)
+
+	_, runErr := s.Run(context.Background(), dag, events)
+	if runErr == nil {
+		t.Fatal("expected Run() to fail due to task timeout override")
 	}
 }
 
@@ -254,22 +308,26 @@ func TestScheduler_DiamondDependency(t *testing.T) {
 name: diamond
 tasks:
   - id: a
-    agent: sre
-    prompt: "root"
+		type: shell
+		payload:
+			command: "uptime"
   - id: b
-    agent: sre
-    prompt: "left"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [a]
   - id: c
-    agent: sre
-    prompt: "right"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [a]
   - id: d
-    agent: sre
-    prompt: "join"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [b, c]
 `
-	dag, err := ParseWorkflow([]byte(yaml))
+	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
@@ -278,17 +336,17 @@ tasks:
 	var mu sync.Mutex
 	var order []string
 
-	orderAgent := func(ctx context.Context, task TaskDef, events chan<- types.ReasoningEvent) types.TaskResult {
+	orderTask := func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
 		time.Sleep(10 * time.Millisecond)
 		mu.Lock()
 		order = append(order, task.ID)
 		mu.Unlock()
-		return types.TaskResult{TaskID: task.ID, AgentID: task.ID, Success: true}
+		return types.TaskResult{TaskID: task.ID, ExecutorID: task.ID, Success: true}
 	}
 
 	logger := slog.Default()
-	events := make(chan types.ReasoningEvent, 100)
-	s := NewScheduler(10, 10*time.Second, orderAgent, logger)
+	events := make(chan types.ExecutionEvent, 100)
+	s := NewScheduler(10, 10*time.Second, 10*time.Second, orderTask, logger)
 
 	results, err := s.Run(context.Background(), dag, events)
 	if err != nil {

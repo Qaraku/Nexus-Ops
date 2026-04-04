@@ -2,18 +2,29 @@ package orchestrator
 
 import (
 	"fmt"
+	"time"
 
 	"gopkg.in/yaml.v3"
+)
+
+// TaskType is the deterministic kind of a workflow task.
+// It maps 1:1 to a registered tool/executor implementation.
+type TaskType string
+
+const (
+	TaskTypeShell       TaskType = "shell"
+	TaskTypeLogAnalyzer TaskType = "log_analyzer"
+	TaskTypeMetrics     TaskType = "metrics"
 )
 
 // TaskDef is the user-facing definition of a single task within a workflow.
 // It is parsed from the workflow YAML submitted via gRPC.
 type TaskDef struct {
-	ID        string   `yaml:"id"`
-	Agent     string   `yaml:"agent"`      // Agent type to handle this task
-	Prompt    string   `yaml:"prompt"`     // Instruction for the agent
-	Tools     []string `yaml:"tools"`      // Tool names this task is allowed to use
-	DependsOn []string `yaml:"depends_on"` // IDs of tasks that must complete first
+	ID        string         `yaml:"id"`
+	Type      TaskType       `yaml:"type"`                 // Deterministic task type (e.g. "shell")
+	Payload   map[string]any `yaml:"payload,omitempty"`    // Structured input for the task
+	Timeout   *time.Duration `yaml:"timeout,omitempty"`    // Optional per-task timeout override
+	DependsOn []string       `yaml:"depends_on,omitempty"` // IDs of tasks that must complete first
 }
 
 // WorkflowDef is the top-level user-facing workflow definition.
@@ -54,6 +65,12 @@ func ParseWorkflow(yamlData []byte) (*DAG, error) {
 	for _, t := range def.Tasks {
 		if t.ID == "" {
 			return nil, fmt.Errorf("orchestrator: task missing id")
+		}
+		if t.Type == "" {
+			return nil, fmt.Errorf("orchestrator: task %q missing type", t.ID)
+		}
+		if t.Timeout != nil && *t.Timeout <= 0 {
+			return nil, fmt.Errorf("orchestrator: task %q has invalid timeout %s", t.ID, t.Timeout.String())
 		}
 		if _, dup := dag.Nodes[t.ID]; dup {
 			return nil, fmt.Errorf("orchestrator: duplicate task id %q", t.ID)

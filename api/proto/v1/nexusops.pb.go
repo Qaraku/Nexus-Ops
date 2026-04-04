@@ -165,7 +165,7 @@ type GetWorkflowStatusResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkflowId    string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
 	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
-	Agents        []*AgentStatusEntry    `protobuf:"bytes,3,rep,name=agents,proto3" json:"agents,omitempty"`
+	Tasks         []*TaskStatusEntry     `protobuf:"bytes,3,rep,name=tasks,proto3" json:"tasks,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -214,36 +214,36 @@ func (x *GetWorkflowStatusResponse) GetStatus() string {
 	return ""
 }
 
-func (x *GetWorkflowStatusResponse) GetAgents() []*AgentStatusEntry {
+func (x *GetWorkflowStatusResponse) GetTasks() []*TaskStatusEntry {
 	if x != nil {
-		return x.Agents
+		return x.Tasks
 	}
 	return nil
 }
 
-type AgentStatusEntry struct {
+type TaskStatusEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	Status        string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
 	CurrentStep   string                 `protobuf:"bytes,3,opt,name=current_step,json=currentStep,proto3" json:"current_step,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *AgentStatusEntry) Reset() {
-	*x = AgentStatusEntry{}
+func (x *TaskStatusEntry) Reset() {
+	*x = TaskStatusEntry{}
 	mi := &file_api_proto_nexusops_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *AgentStatusEntry) String() string {
+func (x *TaskStatusEntry) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*AgentStatusEntry) ProtoMessage() {}
+func (*TaskStatusEntry) ProtoMessage() {}
 
-func (x *AgentStatusEntry) ProtoReflect() protoreflect.Message {
+func (x *TaskStatusEntry) ProtoReflect() protoreflect.Message {
 	mi := &file_api_proto_nexusops_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -255,26 +255,26 @@ func (x *AgentStatusEntry) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use AgentStatusEntry.ProtoReflect.Descriptor instead.
-func (*AgentStatusEntry) Descriptor() ([]byte, []int) {
+// Deprecated: Use TaskStatusEntry.ProtoReflect.Descriptor instead.
+func (*TaskStatusEntry) Descriptor() ([]byte, []int) {
 	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{4}
 }
 
-func (x *AgentStatusEntry) GetAgentId() string {
+func (x *TaskStatusEntry) GetTaskId() string {
 	if x != nil {
-		return x.AgentId
+		return x.TaskId
 	}
 	return ""
 }
 
-func (x *AgentStatusEntry) GetStatus() string {
+func (x *TaskStatusEntry) GetStatus() string {
 	if x != nil {
 		return x.Status
 	}
 	return ""
 }
 
-func (x *AgentStatusEntry) GetCurrentStep() string {
+func (x *TaskStatusEntry) GetCurrentStep() string {
 	if x != nil {
 		return x.CurrentStep
 	}
@@ -325,9 +325,9 @@ func (x *StreamEventsRequest) GetWorkflowId() string {
 	return ""
 }
 
-type ReasoningEvent struct {
+type ExecutionEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	AgentId       string                 `protobuf:"bytes,1,opt,name=agent_id,json=agentId,proto3" json:"agent_id,omitempty"`
+	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
 	Step          string                 `protobuf:"bytes,2,opt,name=step,proto3" json:"step,omitempty"`
 	Content       string                 `protobuf:"bytes,3,opt,name=content,proto3" json:"content,omitempty"`
 	ToolCall      string                 `protobuf:"bytes,4,opt,name=tool_call,json=toolCall,proto3" json:"tool_call,omitempty"`
@@ -336,20 +336,20 @@ type ReasoningEvent struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ReasoningEvent) Reset() {
-	*x = ReasoningEvent{}
+func (x *ExecutionEvent) Reset() {
+	*x = ExecutionEvent{}
 	mi := &file_api_proto_nexusops_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ReasoningEvent) String() string {
+func (x *ExecutionEvent) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ReasoningEvent) ProtoMessage() {}
+func (*ExecutionEvent) ProtoMessage() {}
 
-func (x *ReasoningEvent) ProtoReflect() protoreflect.Message {
+func (x *ExecutionEvent) ProtoReflect() protoreflect.Message {
 	mi := &file_api_proto_nexusops_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -361,40 +361,40 @@ func (x *ReasoningEvent) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ReasoningEvent.ProtoReflect.Descriptor instead.
-func (*ReasoningEvent) Descriptor() ([]byte, []int) {
+// Deprecated: Use ExecutionEvent.ProtoReflect.Descriptor instead.
+func (*ExecutionEvent) Descriptor() ([]byte, []int) {
 	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *ReasoningEvent) GetAgentId() string {
+func (x *ExecutionEvent) GetTaskId() string {
 	if x != nil {
-		return x.AgentId
+		return x.TaskId
 	}
 	return ""
 }
 
-func (x *ReasoningEvent) GetStep() string {
+func (x *ExecutionEvent) GetStep() string {
 	if x != nil {
 		return x.Step
 	}
 	return ""
 }
 
-func (x *ReasoningEvent) GetContent() string {
+func (x *ExecutionEvent) GetContent() string {
 	if x != nil {
 		return x.Content
 	}
 	return ""
 }
 
-func (x *ReasoningEvent) GetToolCall() string {
+func (x *ExecutionEvent) GetToolCall() string {
 	if x != nil {
 		return x.ToolCall
 	}
 	return ""
 }
 
-func (x *ReasoningEvent) GetTimestampUnix() int64 {
+func (x *ExecutionEvent) GetTimestampUnix() int64 {
 	if x != nil {
 		return x.TimestampUnix
 	}
@@ -414,21 +414,21 @@ const file_api_proto_nexusops_proto_rawDesc = "" +
 	"\x06status\x18\x02 \x01(\tR\x06status\";\n" +
 	"\x18GetWorkflowStatusRequest\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
-	"workflowId\"\x8b\x01\n" +
+	"workflowId\"\x88\x01\n" +
 	"\x19GetWorkflowStatusResponse\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12\x16\n" +
-	"\x06status\x18\x02 \x01(\tR\x06status\x125\n" +
-	"\x06agents\x18\x03 \x03(\v2\x1d.nexusops.v1.AgentStatusEntryR\x06agents\"h\n" +
-	"\x10AgentStatusEntry\x12\x19\n" +
-	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x122\n" +
+	"\x05tasks\x18\x03 \x03(\v2\x1c.nexusops.v1.TaskStatusEntryR\x05tasks\"e\n" +
+	"\x0fTaskStatusEntry\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x16\n" +
 	"\x06status\x18\x02 \x01(\tR\x06status\x12!\n" +
 	"\fcurrent_step\x18\x03 \x01(\tR\vcurrentStep\"6\n" +
 	"\x13StreamEventsRequest\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
-	"workflowId\"\x9d\x01\n" +
-	"\x0eReasoningEvent\x12\x19\n" +
-	"\bagent_id\x18\x01 \x01(\tR\aagentId\x12\x12\n" +
+	"workflowId\"\x9b\x01\n" +
+	"\x0eExecutionEvent\x12\x17\n" +
+	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x12\n" +
 	"\x04step\x18\x02 \x01(\tR\x04step\x12\x18\n" +
 	"\acontent\x18\x03 \x01(\tR\acontent\x12\x1b\n" +
 	"\ttool_call\x18\x04 \x01(\tR\btoolCall\x12%\n" +
@@ -436,7 +436,7 @@ const file_api_proto_nexusops_proto_rawDesc = "" +
 	"\vNexusEngine\x12Y\n" +
 	"\x0eSubmitWorkflow\x12\".nexusops.v1.SubmitWorkflowRequest\x1a#.nexusops.v1.SubmitWorkflowResponse\x12b\n" +
 	"\x11GetWorkflowStatus\x12%.nexusops.v1.GetWorkflowStatusRequest\x1a&.nexusops.v1.GetWorkflowStatusResponse\x12O\n" +
-	"\fStreamEvents\x12 .nexusops.v1.StreamEventsRequest\x1a\x1b.nexusops.v1.ReasoningEvent0\x01B-Z+github.com/nexus-ops/nexus-ops/api/proto/v1b\x06proto3"
+	"\fStreamEvents\x12 .nexusops.v1.StreamEventsRequest\x1a\x1b.nexusops.v1.ExecutionEvent0\x01B-Z+github.com/nexus-ops/nexus-ops/api/proto/v1b\x06proto3"
 
 var (
 	file_api_proto_nexusops_proto_rawDescOnce sync.Once
@@ -456,18 +456,18 @@ var file_api_proto_nexusops_proto_goTypes = []any{
 	(*SubmitWorkflowResponse)(nil),    // 1: nexusops.v1.SubmitWorkflowResponse
 	(*GetWorkflowStatusRequest)(nil),  // 2: nexusops.v1.GetWorkflowStatusRequest
 	(*GetWorkflowStatusResponse)(nil), // 3: nexusops.v1.GetWorkflowStatusResponse
-	(*AgentStatusEntry)(nil),          // 4: nexusops.v1.AgentStatusEntry
+	(*TaskStatusEntry)(nil),           // 4: nexusops.v1.TaskStatusEntry
 	(*StreamEventsRequest)(nil),       // 5: nexusops.v1.StreamEventsRequest
-	(*ReasoningEvent)(nil),            // 6: nexusops.v1.ReasoningEvent
+	(*ExecutionEvent)(nil),            // 6: nexusops.v1.ExecutionEvent
 }
 var file_api_proto_nexusops_proto_depIdxs = []int32{
-	4, // 0: nexusops.v1.GetWorkflowStatusResponse.agents:type_name -> nexusops.v1.AgentStatusEntry
+	4, // 0: nexusops.v1.GetWorkflowStatusResponse.tasks:type_name -> nexusops.v1.TaskStatusEntry
 	0, // 1: nexusops.v1.NexusEngine.SubmitWorkflow:input_type -> nexusops.v1.SubmitWorkflowRequest
 	2, // 2: nexusops.v1.NexusEngine.GetWorkflowStatus:input_type -> nexusops.v1.GetWorkflowStatusRequest
 	5, // 3: nexusops.v1.NexusEngine.StreamEvents:input_type -> nexusops.v1.StreamEventsRequest
 	1, // 4: nexusops.v1.NexusEngine.SubmitWorkflow:output_type -> nexusops.v1.SubmitWorkflowResponse
 	3, // 5: nexusops.v1.NexusEngine.GetWorkflowStatus:output_type -> nexusops.v1.GetWorkflowStatusResponse
-	6, // 6: nexusops.v1.NexusEngine.StreamEvents:output_type -> nexusops.v1.ReasoningEvent
+	6, // 6: nexusops.v1.NexusEngine.StreamEvents:output_type -> nexusops.v1.ExecutionEvent
 	4, // [4:7] is the sub-list for method output_type
 	1, // [1:4] is the sub-list for method input_type
 	1, // [1:1] is the sub-list for extension type_name

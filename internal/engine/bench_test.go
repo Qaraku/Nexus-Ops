@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"testing"
@@ -11,14 +12,22 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 )
 
+type benchStubTool struct{ name string }
+
+func (t benchStubTool) Name() string        { return t.name }
+func (t benchStubTool) Description() string { return "stub tool" }
+func (t benchStubTool) Execute(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
+	return input, nil
+}
+
 // benchWorkflow is a minimal single-task workflow used in benchmarks.
 const benchWorkflow = `
 name: bench
 tasks:
   - id: task1
-    agent: sre
-    prompt: "benchmark task"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
 `
 
 // benchParallelWorkflow fans out 4 independent tasks.
@@ -26,21 +35,21 @@ const benchParallelWorkflow = `
 name: bench-parallel
 tasks:
   - id: a
-    agent: sre
-    prompt: "parallel a"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
   - id: b
-    agent: sre
-    prompt: "parallel b"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
   - id: c
-    agent: sre
-    prompt: "parallel c"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
   - id: d
-    agent: sre
-    prompt: "parallel d"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
 `
 
 // benchDiamondWorkflow is a 4-node diamond: root -> (left, right) -> sink.
@@ -48,29 +57,30 @@ const benchDiamondWorkflow = `
 name: bench-diamond
 tasks:
   - id: root
-    agent: sre
-    prompt: "root"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
   - id: left
-    agent: sre
-    prompt: "left"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [root]
   - id: right
-    agent: sre
-    prompt: "right"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [root]
   - id: sink
-    agent: sre
-    prompt: "sink"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [left, right]
 `
 
 var benchCfg = config.OrchestratorConfig{
-	MaxConcurrentAgents: 10,
+	MaxConcurrentTasks:  10,
 	WorkflowTimeout:     30 * time.Second,
+	TaskTimeout:         30 * time.Second,
 	SchedulerBufferSize: 256,
 }
 
@@ -78,6 +88,7 @@ var benchCfg = config.OrchestratorConfig{
 // and completing a single-task workflow end-to-end.
 func BenchmarkEngine_SubmitSingleTask(b *testing.B) {
 	reg := tools.NewRegistry()
+	reg.Register(benchStubTool{name: "shell"})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	eng := New(benchCfg, reg, logger)
 
@@ -102,6 +113,7 @@ func BenchmarkEngine_SubmitSingleTask(b *testing.B) {
 // fan-out workflow (all tasks independent).
 func BenchmarkEngine_SubmitParallel(b *testing.B) {
 	reg := tools.NewRegistry()
+	reg.Register(benchStubTool{name: "shell"})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	eng := New(benchCfg, reg, logger)
 
@@ -125,6 +137,7 @@ func BenchmarkEngine_SubmitParallel(b *testing.B) {
 // DAG workflow (root -> left,right -> sink).
 func BenchmarkEngine_SubmitDiamond(b *testing.B) {
 	reg := tools.NewRegistry()
+	reg.Register(stubTool{name: "shell"})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	eng := New(benchCfg, reg, logger)
 
@@ -148,6 +161,7 @@ func BenchmarkEngine_SubmitDiamond(b *testing.B) {
 // goroutines submit workflows simultaneously.
 func BenchmarkEngine_ConcurrentSubmit(b *testing.B) {
 	reg := tools.NewRegistry()
+	reg.Register(stubTool{name: "shell"})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	eng := New(benchCfg, reg, logger)
 

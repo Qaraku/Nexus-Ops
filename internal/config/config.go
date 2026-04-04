@@ -22,10 +22,11 @@ type ServerConfig struct {
 	LogLevel   string `yaml:"log_level"`
 }
 
-// OrchestratorConfig controls the agent scheduler and workflow engine.
+// OrchestratorConfig controls the task scheduler and workflow engine.
 type OrchestratorConfig struct {
-	MaxConcurrentAgents int           `yaml:"max_concurrent_agents"`
+	MaxConcurrentTasks  int           `yaml:"max_concurrent_tasks"`
 	WorkflowTimeout     time.Duration `yaml:"workflow_timeout"`
+	TaskTimeout         time.Duration `yaml:"task_timeout"`
 	SchedulerBufferSize int           `yaml:"scheduler_buffer_size"`
 }
 

@@ -5,9 +5,11 @@ package integration
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,11 +37,13 @@ func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 
 	cfg := config.OrchestratorConfig{
-		MaxConcurrentAgents: 5,
+		MaxConcurrentTasks:  5,
 		WorkflowTimeout:     10 * time.Second,
+		TaskTimeout:         5 * time.Second,
 		SchedulerBufferSize: 100,
 	}
 	reg := tools.NewRegistry()
+	reg.Register(stubTool{name: "shell"})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	eng := engine.New(cfg, reg, logger)
 
@@ -111,7 +115,7 @@ func (h *testHandler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflow
 	return &pb.GetWorkflowStatusResponse{WorkflowId: state.ID, Status: string(state.Status)}, nil
 }
 
-func (h *testHandler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ReasoningEvent]) error {
+func (h *testHandler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ExecutionEvent]) error {
 	if req.GetWorkflowId() == "" {
 		return status.Error(codes.InvalidArgument, "workflow_id is required")
 	}
@@ -122,8 +126,8 @@ func (h *testHandler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.Serv
 	defer cancel()
 
 	for ev := range ch {
-		if err := stream.Send(&pb.ReasoningEvent{
-			AgentId:       ev.AgentID,
+		if err := stream.Send(&pb.ExecutionEvent{
+			TaskId:        ev.TaskID,
 			Step:          ev.Step,
 			Content:       ev.Content,
 			ToolCall:      ev.ToolCall,
@@ -133,6 +137,22 @@ func (h *testHandler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.Serv
 		}
 	}
 	return nil
+}
+
+type stubTool struct{ name string }
+
+func (s stubTool) Name() string { return s.name }
+
+func (s stubTool) Description() string { return "stub tool" }
+
+func (s stubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+	// Tiny delay to reduce event-streaming race flakiness.
+	select {
+	case <-time.After(10 * time.Millisecond):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return json.RawMessage(`{"ok":true}`), nil
 }
 
 // =================================================================
@@ -147,17 +167,17 @@ func TestIntegration_WorkflowLifecycle(t *testing.T) {
 name: integration-lifecycle
 tasks:
   - id: analyze
-    agent: sre
-    prompt: "Analyze system logs"
-    tools: []
+		type: shell
+		payload:
+			command: "echo analyze"
   - id: report
-    agent: sre
-    prompt: "Generate report"
-    tools: []
+		type: shell
+		payload:
+			command: "echo report"
     depends_on: [analyze]
 `
 	resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
-		WorkflowYaml: yaml,
+		WorkflowYaml: strings.ReplaceAll(yaml, "\t", "  "),
 	})
 	if err != nil {
 		t.Fatalf("SubmitWorkflow: %v", err)
@@ -210,22 +230,22 @@ func TestIntegration_StreamEvents(t *testing.T) {
 name: integration-stream
 tasks:
   - id: step1
-    agent: sre
-    prompt: "Monitor uptime"
-    tools: []
+		type: shell
+		payload:
+			command: "echo step1"
   - id: step2
-    agent: sre
-    prompt: "Analyze results"
-    tools: []
+		type: shell
+		payload:
+			command: "echo step2"
     depends_on: [step1]
   - id: step3
-    agent: sre
-    prompt: "Generate report"
-    tools: []
+		type: shell
+		payload:
+			command: "echo step3"
     depends_on: [step2]
 `
 	resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
-		WorkflowYaml: yaml,
+		WorkflowYaml: strings.ReplaceAll(yaml, "\t", "  "),
 	})
 	if err != nil {
 		t.Fatalf("SubmitWorkflow: %v", err)
@@ -239,7 +259,7 @@ tasks:
 		t.Fatalf("StreamEvents: %v", err)
 	}
 
-	var events []*pb.ReasoningEvent
+	var events []*pb.ExecutionEvent
 	for {
 		ev, err := stream.Recv()
 		if err != nil {
@@ -248,7 +268,7 @@ tasks:
 		events = append(events, ev)
 	}
 
-	// With 3 sequential tasks, the agent emits multiple events per task.
+	// With 3 sequential tasks, the engine emits multiple events per task.
 	// If the workflow completed before streaming started, we still
 	// get 0 events which is acceptable in that race scenario.
 	if len(events) == 0 {
@@ -257,8 +277,8 @@ tasks:
 
 	// Verify event structure for any captured events.
 	for _, ev := range events {
-		if ev.GetAgentId() == "" {
-			t.Error("event has empty agent_id")
+		if ev.GetTaskId() == "" {
+			t.Error("event has empty task_id")
 		}
 		if ev.GetStep() == "" {
 			t.Error("event has empty step")
@@ -281,20 +301,20 @@ func TestIntegration_ParallelDAG(t *testing.T) {
 name: parallel-dag
 tasks:
   - id: check-cpu
-    agent: sre
-    prompt: "Check CPU usage"
-    tools: []
+		type: shell
+		payload:
+			command: "echo cpu"
   - id: check-mem
-    agent: sre
-    prompt: "Check memory usage"
-    tools: []
+		type: shell
+		payload:
+			command: "echo mem"
   - id: check-disk
-    agent: sre
-    prompt: "Check disk usage"
-    tools: []
+		type: shell
+		payload:
+			command: "echo disk"
 `
 	resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
-		WorkflowYaml: yaml,
+		WorkflowYaml: strings.ReplaceAll(yaml, "\t", "  "),
 	})
 	if err != nil {
 		t.Fatalf("SubmitWorkflow: %v", err)
@@ -333,27 +353,27 @@ func TestIntegration_DiamondDAG(t *testing.T) {
 name: diamond-dag
 tasks:
   - id: gather
-    agent: sre
-    prompt: "Gather data"
-    tools: []
+		type: shell
+		payload:
+			command: "echo gather"
   - id: analyze-a
-    agent: sre
-    prompt: "Analyze path A"
-    tools: []
+		type: shell
+		payload:
+			command: "echo analyze-a"
     depends_on: [gather]
   - id: analyze-b
-    agent: sre
-    prompt: "Analyze path B"
-    tools: []
+		type: shell
+		payload:
+			command: "echo analyze-b"
     depends_on: [gather]
   - id: merge
-    agent: sre
-    prompt: "Merge results"
-    tools: []
+		type: shell
+		payload:
+			command: "echo merge"
     depends_on: [analyze-a, analyze-b]
 `
 	resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
-		WorkflowYaml: yaml,
+		WorkflowYaml: strings.ReplaceAll(yaml, "\t", "  "),
 	})
 	if err != nil {
 		t.Fatalf("SubmitWorkflow: %v", err)
@@ -445,15 +465,15 @@ func TestIntegration_ConcurrentWorkflows(t *testing.T) {
 name: concurrent-workflow
 tasks:
   - id: step1
-    agent: sre
-    prompt: "Concurrent task"
-    tools: []
+		type: shell
+		payload:
+			command: "echo concurrent"
 `
 	const n = 5
 	ids := make([]string, n)
 	for i := 0; i < n; i++ {
 		resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
-			WorkflowYaml: yaml,
+			WorkflowYaml: strings.ReplaceAll(yaml, "\t", "  "),
 		})
 		if err != nil {
 			t.Fatalf("SubmitWorkflow[%d]: %v", i, err)

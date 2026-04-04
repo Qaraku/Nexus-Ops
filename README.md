@@ -1,28 +1,51 @@
 # Nexus-Ops
 
-> Multi-Agent Workflow Engine for Automated DevOps/SRE
+> Deterministic workflow & task execution engine for DevOps/SRE
 
-Nexus-Ops is a concurrent, multi-agent orchestration engine written in Go. It schedules autonomous AI agents that collaborate to diagnose and remediate infrastructure issues — reading logs, analyzing Prometheus metrics, executing safe shell commands — all coordinated through a DAG-based workflow engine with real-time observability via WebSocket streaming.
+Nexus-Ops is a concurrent workflow engine written in Go. It executes user-defined DAG workflows made of typed tasks (for example: `shell`, `log_analyzer`, `metrics`) using a bounded scheduler and a deterministic task executor.
+
+It exposes a gRPC control plane to submit workflows, query status, and stream execution events, plus a WebSocket gateway for real-time event streaming to browser clients.
 
 ## Architecture
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full system blueprint.
 
 ```
-Client (gRPC/WS) → Transport → Orchestrator → Agent Runtime → Tools
-                                                     ↕
-                                               Memory / RAG (Qdrant)
+Client (gRPC/WS) → Transport → Engine → Orchestrator/Scheduler → Executor → Tools
+                                                                                                                                                                                     ↕
+                                                                                                                                                             (optional) Memory Store
+```
+
+## Workflow definition
+
+Workflows are submitted as YAML:
+
+```yaml
+name: example
+tasks:
+      - id: disk
+            type: shell
+            payload:
+                  command: "df -h"
+            timeout: "10s"
+      - id: scan-logs
+            type: log_analyzer
+            payload:
+                  file: "syslog"
+                  pattern: "(?i)error"
+                  lines: 50
+            depends_on: [disk]
 ```
 
 ## Key Features
 
-- **DAG-based Workflow Engine** — Define multi-step agent workflows with dependency resolution
-- **Concurrent Agent Runtime** — Each agent runs as an isolated goroutine with context-based lifecycle
-- **Channel-driven Communication** — Fan-out/fan-in patterns, backpressure, zero shared mutable state
-- **gRPC Control Plane** — Typed RPCs for workflow submission and agent management
-- **WebSocket Streaming** — Real-time chain-of-thought reasoning streamed to frontend clients
-- **RAG Memory** — Vector DB-backed retrieval for incident context and runbook knowledge
-- **DevOps Tool Suite** — Log analysis, Prometheus metrics queries, sandboxed shell execution
+- **DAG-based workflow engine** — Dependency resolution and deterministic execution order
+- **Bounded concurrency** — Configurable scheduler limit (`orchestrator.max_concurrent_tasks`)
+- **Deterministic task execution** — Strongly typed `TaskDef` with explicit `type` + structured `payload`
+- **Event streaming** — Real-time `ExecutionEvent` stream over gRPC and WebSocket
+- **Timeout coverage** — Per-workflow timeout + per-task override with `context.Context` cancellation
+- **Pluggable tool registry** — Log analysis, host metrics, sandboxed shell execution
+- **Optional memory store** — Vector-backed record persistence/search (Qdrant)
 
 ## Tech Stack
 
@@ -44,12 +67,13 @@ nexus-ops/
 │   ├── server/          # Engine server entry point
 │   └── cli/             # CLI client
 ├── internal/
-│   ├── orchestrator/    # Workflow DAG engine + scheduler
-│   ├── agent/           # Agent runtime + reasoning loop
+│   ├── engine/          # Workflow lifecycle + event fan-out
+│   ├── orchestrator/    # Workflow DAG + bounded scheduler
+│   ├── executor/        # Deterministic task executor
 │   ├── transport/
 │   │   ├── grpc/        # gRPC server, handlers, interceptors
 │   │   └── ws/          # WebSocket gateway
-│   ├── memory/          # Vector DB / RAG integration
+│   ├── memory/          # Optional vector-backed record store
 │   ├── tools/           # DevOps tool registry + implementations
 │   └── config/          # Configuration loading
 ├── api/proto/           # Protobuf service definitions

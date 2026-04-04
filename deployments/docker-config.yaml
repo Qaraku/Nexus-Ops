@@ -9,7 +9,7 @@ server:
   log_level: "info"
 
 orchestrator:
-  max_concurrent_agents: 10
+  max_concurrent_tasks: 10
   workflow_timeout: "5m"
   scheduler_buffer_size: 100
 

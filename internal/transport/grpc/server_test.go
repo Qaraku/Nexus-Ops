@@ -2,8 +2,10 @@ package grpc
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,8 +18,9 @@ import (
 )
 
 var testCfg = config.OrchestratorConfig{
-	MaxConcurrentAgents: 5,
+	MaxConcurrentTasks:  5,
 	WorkflowTimeout:     10 * time.Second,
+	TaskTimeout:         5 * time.Second,
 	SchedulerBufferSize: 100,
 }
 
@@ -25,10 +28,20 @@ const testWorkflowYAML = `
 name: grpc-test
 tasks:
   - id: step1
-    agent: sre
-    prompt: "Hello from gRPC test"
-    tools: []
+		type: shell
+		payload:
+			command: "echo hello"
 `
+
+type stubTool struct{ name string }
+
+func (s stubTool) Name() string { return s.name }
+
+func (s stubTool) Description() string { return "stub tool" }
+
+func (s stubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`{"ok":true}`), nil
+}
 
 // startTestServer spins up a gRPC server on a random port and returns
 // a connected client plus a cleanup function.
@@ -36,6 +49,7 @@ func startTestServer(t *testing.T) (pb.NexusEngineClient, func()) {
 	t.Helper()
 
 	reg := tools.NewRegistry()
+	reg.Register(stubTool{name: "shell"})
 	logger := slog.Default()
 	eng := engine.New(testCfg, reg, logger)
 
@@ -72,7 +86,7 @@ func TestGRPC_SubmitWorkflow(t *testing.T) {
 	defer cleanup()
 
 	resp, err := client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
-		WorkflowYaml: testWorkflowYAML,
+		WorkflowYaml: strings.ReplaceAll(testWorkflowYAML, "\t", "  "),
 	})
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
@@ -103,7 +117,7 @@ func TestGRPC_GetWorkflowStatus(t *testing.T) {
 
 	// Submit a workflow first.
 	resp, err := client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
-		WorkflowYaml: testWorkflowYAML,
+		WorkflowYaml: strings.ReplaceAll(testWorkflowYAML, "\t", "  "),
 	})
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
@@ -145,7 +159,7 @@ func TestGRPC_StreamEvents(t *testing.T) {
 
 	// Submit a workflow.
 	resp, err := client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
-		WorkflowYaml: testWorkflowYAML,
+		WorkflowYaml: strings.ReplaceAll(testWorkflowYAML, "\t", "  "),
 	})
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
@@ -160,7 +174,7 @@ func TestGRPC_StreamEvents(t *testing.T) {
 	}
 
 	// Collect events until the stream ends.
-	var events []*pb.ReasoningEvent
+	var events []*pb.ExecutionEvent
 	for {
 		ev, err := stream.Recv()
 		if err != nil {

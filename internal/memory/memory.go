@@ -1,14 +1,13 @@
-// Package memory provides the RAG (Retrieval-Augmented Generation) layer
-// for the agent reasoning loop. It stores embeddings of past task results
-// and retrieves similar records to give agents contextual knowledge.
+// Package memory provides an optional vector-backed record store.
+//
+// It can persist task outputs and metadata and supports similarity search
+// over historical records.
 //
 // Architecture:
 //   - Embedder: converts text to dense vectors (HashEmbedder for local use,
-//     pluggable interface for OpenAI/Cohere in production).
+//     pluggable interface for remote embedding services).
 //   - Store: persists and searches vector records. Two implementations:
 //     VectorStore (Qdrant-backed) and LocalStore (in-memory, for tests).
-//   - Integration: agents call Search during THINK (recall) and Save
-//     during REFLECT (remember) to build contextual memory over time.
 package memory
 
 import (
@@ -30,20 +29,20 @@ type Embedder interface {
 	Dim() int
 }
 
-// Record represents a single memory entry. It captures a task's
-// prompt, output, metadata, and (on search results) a relevance score.
+// Record represents a single stored entry. It captures a task's input/output
+// text, metadata, and (on search results) a similarity score.
 type Record struct {
 	ID         string
-	Text       string    // Combined prompt + output text
+	Text       string    // Combined input + output text
 	WorkflowID string    // Workflow that produced this record
-	AgentID    string    // Agent that produced this record
+	ExecutorID string    // Executor that produced this record
 	TaskID     string    // Task within the workflow
 	Tool       string    // Tool used to produce the result
 	CreatedAt  time.Time // When the record was created
 	Score      float32   // Cosine similarity (populated on search results only)
 }
 
-// Store is the interface for the agent memory backend.
+// Store is the interface for the memory backend.
 // Implementations must be safe for concurrent use.
 type Store interface {
 	// Save persists a record with its embedding to the vector database.

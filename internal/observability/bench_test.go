@@ -64,7 +64,7 @@ func BenchmarkRegistry_Handler(b *testing.B) {
 		m.GRPCRequests.Inc("method", "SubmitWorkflow")
 		m.GRPCRequests.Inc("method", "GetWorkflowStatus")
 		m.WorkflowDuration.Observe(0.5)
-		m.TaskDuration.Observe(0.1, "agent", "sre")
+		m.TaskDuration.Observe(0.1, "task", "sre")
 		m.ToolDuration.Observe(0.05, "tool", "shell")
 	}
 

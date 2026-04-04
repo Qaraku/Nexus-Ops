@@ -35,8 +35,8 @@ type NexusEngineClient interface {
 	// GetWorkflowStatus returns the current status of a running workflow.
 	GetWorkflowStatus(ctx context.Context, in *GetWorkflowStatusRequest, opts ...grpc.CallOption) (*GetWorkflowStatusResponse, error)
 	// StreamEvents opens a server-streaming connection that emits
-	// real-time agent reasoning events for a given workflow.
-	StreamEvents(ctx context.Context, in *StreamEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ReasoningEvent], error)
+	// real-time task execution events for a given workflow.
+	StreamEvents(ctx context.Context, in *StreamEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ExecutionEvent], error)
 }
 
 type nexusEngineClient struct {
@@ -67,13 +67,13 @@ func (c *nexusEngineClient) GetWorkflowStatus(ctx context.Context, in *GetWorkfl
 	return out, nil
 }
 
-func (c *nexusEngineClient) StreamEvents(ctx context.Context, in *StreamEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ReasoningEvent], error) {
+func (c *nexusEngineClient) StreamEvents(ctx context.Context, in *StreamEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ExecutionEvent], error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	stream, err := c.cc.NewStream(ctx, &NexusEngine_ServiceDesc.Streams[0], NexusEngine_StreamEvents_FullMethodName, cOpts...)
 	if err != nil {
 		return nil, err
 	}
-	x := &grpc.GenericClientStream[StreamEventsRequest, ReasoningEvent]{ClientStream: stream}
+	x := &grpc.GenericClientStream[StreamEventsRequest, ExecutionEvent]{ClientStream: stream}
 	if err := x.ClientStream.SendMsg(in); err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func (c *nexusEngineClient) StreamEvents(ctx context.Context, in *StreamEventsRe
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type NexusEngine_StreamEventsClient = grpc.ServerStreamingClient[ReasoningEvent]
+type NexusEngine_StreamEventsClient = grpc.ServerStreamingClient[ExecutionEvent]
 
 // NexusEngineServer is the server API for NexusEngine service.
 // All implementations must embed UnimplementedNexusEngineServer
@@ -97,8 +97,8 @@ type NexusEngineServer interface {
 	// GetWorkflowStatus returns the current status of a running workflow.
 	GetWorkflowStatus(context.Context, *GetWorkflowStatusRequest) (*GetWorkflowStatusResponse, error)
 	// StreamEvents opens a server-streaming connection that emits
-	// real-time agent reasoning events for a given workflow.
-	StreamEvents(*StreamEventsRequest, grpc.ServerStreamingServer[ReasoningEvent]) error
+	// real-time task execution events for a given workflow.
+	StreamEvents(*StreamEventsRequest, grpc.ServerStreamingServer[ExecutionEvent]) error
 	mustEmbedUnimplementedNexusEngineServer()
 }
 
@@ -115,7 +115,7 @@ func (UnimplementedNexusEngineServer) SubmitWorkflow(context.Context, *SubmitWor
 func (UnimplementedNexusEngineServer) GetWorkflowStatus(context.Context, *GetWorkflowStatusRequest) (*GetWorkflowStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetWorkflowStatus not implemented")
 }
-func (UnimplementedNexusEngineServer) StreamEvents(*StreamEventsRequest, grpc.ServerStreamingServer[ReasoningEvent]) error {
+func (UnimplementedNexusEngineServer) StreamEvents(*StreamEventsRequest, grpc.ServerStreamingServer[ExecutionEvent]) error {
 	return status.Error(codes.Unimplemented, "method StreamEvents not implemented")
 }
 func (UnimplementedNexusEngineServer) mustEmbedUnimplementedNexusEngineServer() {}
@@ -180,11 +180,11 @@ func _NexusEngine_StreamEvents_Handler(srv interface{}, stream grpc.ServerStream
 	if err := stream.RecvMsg(m); err != nil {
 		return err
 	}
-	return srv.(NexusEngineServer).StreamEvents(m, &grpc.GenericServerStream[StreamEventsRequest, ReasoningEvent]{ServerStream: stream})
+	return srv.(NexusEngineServer).StreamEvents(m, &grpc.GenericServerStream[StreamEventsRequest, ExecutionEvent]{ServerStream: stream})
 }
 
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
-type NexusEngine_StreamEventsServer = grpc.ServerStreamingServer[ReasoningEvent]
+type NexusEngine_StreamEventsServer = grpc.ServerStreamingServer[ExecutionEvent]
 
 // NexusEngine_ServiceDesc is the grpc.ServiceDesc for NexusEngine service.
 // It's only intended for direct use with grpc.RegisterService,

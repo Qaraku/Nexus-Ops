@@ -17,8 +17,9 @@ var defaults = Config{
 		LogLevel:   "info",
 	},
 	Orchestrator: OrchestratorConfig{
-		MaxConcurrentAgents: 10,
+		MaxConcurrentTasks:  10,
 		WorkflowTimeout:     5 * time.Minute,
+		TaskTimeout:         5 * time.Minute,
 		SchedulerBufferSize: 100,
 	},
 	Memory: MemoryConfig{
@@ -80,11 +81,14 @@ func (c *Config) validate() error {
 	if c.Server.HealthPort <= 0 || c.Server.HealthPort > 65535 {
 		return fmt.Errorf("invalid health_port: %d", c.Server.HealthPort)
 	}
-	if c.Orchestrator.MaxConcurrentAgents <= 0 {
-		return fmt.Errorf("max_concurrent_agents must be > 0")
+	if c.Orchestrator.MaxConcurrentTasks <= 0 {
+		return fmt.Errorf("max_concurrent_tasks must be > 0")
 	}
 	if c.Orchestrator.WorkflowTimeout <= 0 {
 		return fmt.Errorf("workflow_timeout must be > 0")
+	}
+	if c.Orchestrator.TaskTimeout <= 0 {
+		return fmt.Errorf("task_timeout must be > 0")
 	}
 	return nil
 }

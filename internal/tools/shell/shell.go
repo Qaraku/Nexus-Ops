@@ -13,12 +13,12 @@ import (
 	"time"
 )
 
-// Input is the JSON schema the agent sends to the ShellExecutor.
+// Input is the JSON schema passed to the shell tool.
 type Input struct {
 	Command string `json:"command"` // Full command string, e.g. "df -h"
 }
 
-// Output is the JSON result returned to the agent.
+// Output is the JSON result returned to the caller.
 type Output struct {
 	Command  string `json:"command"`
 	Stdout   string `json:"stdout"`
@@ -104,8 +104,8 @@ func (e *Executor) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 
 	result, _ := json.Marshal(out)
 
-	// We still return a result even on non-zero exit codes so the agent
-	// can reason about stderr. Only report an error if the command was
+	// We still return a result even on non-zero exit codes so the caller
+	// can inspect stderr. Only report an error if the command was
 	// killed by timeout or a context cancellation.
 	if runErr != nil && execCtx.Err() != nil {
 		return result, fmt.Errorf("shell: command timed out after %s", e.timeout)

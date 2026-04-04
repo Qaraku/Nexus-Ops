@@ -22,17 +22,17 @@ func TestRenderEvent_AllSteps(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, false)
 
-	steps := []string{"observe", "think", "act", "reflect"}
+	steps := []string{"start", "tool", "finish", "error"}
 	for _, step := range steps {
 		ev := EventData{
-			AgentID:   "agent-1",
+			TaskID:    "task-1",
 			Step:      step,
 			Content:   "test content for " + step,
 			Timestamp: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC),
 		}
 		result := f.RenderEvent(ev)
-		if !strings.Contains(result, "agent-1") {
-			t.Errorf("step %s: missing agent ID", step)
+		if !strings.Contains(result, "task-1") {
+			t.Errorf("step %s: missing task ID", step)
 		}
 		if !strings.Contains(result, "test content for "+step) {
 			t.Errorf("step %s: missing content", step)
@@ -48,8 +48,8 @@ func TestRenderEvent_ToolCall(t *testing.T) {
 	f := NewFormatter(&buf, false)
 
 	ev := EventData{
-		AgentID:   "agent-2",
-		Step:      "act",
+		TaskID:    "task-2",
+		Step:      "tool",
 		Content:   "executing shell",
 		ToolCall:  "shell",
 		Timestamp: time.Now(),
@@ -66,8 +66,8 @@ func TestRenderEvent_LongContent(t *testing.T) {
 
 	longContent := strings.Repeat("x", 500)
 	ev := EventData{
-		AgentID:   "agent-3",
-		Step:      "reflect",
+		TaskID:    "task-3",
+		Step:      "finish",
 		Content:   longContent,
 		Timestamp: time.Now(),
 	}
@@ -85,8 +85,8 @@ func TestRenderEvent_NoColor(t *testing.T) {
 	f := NewFormatter(&buf, true)
 
 	ev := EventData{
-		AgentID:   "agent-4",
-		Step:      "think",
+		TaskID:    "task-4",
+		Step:      "start",
 		Content:   "thinking",
 		Timestamp: time.Now(),
 	}
@@ -145,17 +145,17 @@ func TestStatusBadge(t *testing.T) {
 	}
 }
 
-func TestAgentColorStability(t *testing.T) {
+func TestTaskColorStability(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, false)
 
-	c1 := f.agentColor("agent-a")
-	c2 := f.agentColor("agent-a")
+	c1 := f.taskColor("task-a")
+	c2 := f.taskColor("task-a")
 	if c1 != c2 {
-		t.Error("same agent got different colors")
+		t.Error("same task got different colors")
 	}
 
-	c3 := f.agentColor("agent-b")
+	c3 := f.taskColor("task-b")
 	_ = c3
 }
 
@@ -175,17 +175,17 @@ func TestFormat_WorkflowSubmitted(t *testing.T) {
 func TestFormat_WorkflowStatus(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, true)
-	agents := []AgentEntry{
-		{AgentID: "sre-1", Status: "RUNNING", CurrentStep: "act"},
-		{AgentID: "sre-2", Status: "COMPLETED"},
+	tasks := []TaskEntry{
+		{TaskID: "task-1", Status: "RUNNING", CurrentStep: "tool"},
+		{TaskID: "task-2", Status: "COMPLETED"},
 	}
-	f.WorkflowStatus("wf-456", "RUNNING", agents)
+	f.WorkflowStatus("wf-456", "RUNNING", tasks)
 	out := buf.String()
 	if !strings.Contains(out, "wf-456") {
 		t.Error("missing workflow ID")
 	}
-	if !strings.Contains(out, "sre-1") || !strings.Contains(out, "sre-2") {
-		t.Error("missing agent entries")
+	if !strings.Contains(out, "task-1") || !strings.Contains(out, "task-2") {
+		t.Error("missing task entries")
 	}
 }
 
@@ -217,7 +217,7 @@ func TestRenderEvent_UnknownStep(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, false)
 	ev := EventData{
-		AgentID:   "agent-5",
+		TaskID:    "task-5",
 		Step:      "custom_step",
 		Content:   "custom action",
 		Timestamp: time.Now(),

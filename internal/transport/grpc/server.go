@@ -1,5 +1,5 @@
 // Package grpc implements the gRPC control-plane server for Nexus-Ops.
-// It exposes RPCs for workflow submission, agent status queries, and
+// It exposes RPCs for workflow submission, status queries, and
 // server-streaming endpoints for workflow progress observation.
 package grpc
 
@@ -102,8 +102,8 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 }
 
 // StreamEvents opens a server-streaming connection that emits
-// real-time agent reasoning events for a given workflow.
-func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ReasoningEvent]) error {
+// real-time execution events for a given workflow.
+func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ExecutionEvent]) error {
 	if req.GetWorkflowId() == "" {
 		return status.Error(codes.InvalidArgument, "workflow_id is required")
 	}
@@ -117,8 +117,8 @@ func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerSt
 	h.logger.Info("StreamEvents started", "workflow_id", req.GetWorkflowId())
 
 	for ev := range ch {
-		pbEvent := &pb.ReasoningEvent{
-			AgentId:       ev.AgentID,
+		pbEvent := &pb.ExecutionEvent{
+			TaskId:        ev.TaskID,
 			Step:          ev.Step,
 			Content:       ev.Content,
 			ToolCall:      ev.ToolCall,

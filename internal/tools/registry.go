@@ -1,6 +1,6 @@
 // Package tools defines the Tool interface and the pluggable tool registry.
 // All DevOps tools (log analyzer, metrics reader, shell executor) implement
-// the Tool interface and are registered here for agent access.
+// the Tool interface and are registered here for task execution.
 package tools
 
 import (
@@ -8,15 +8,14 @@ import (
 	"encoding/json"
 )
 
-// Tool is the interface that all agent-callable tools must implement.
-// Each tool is a self-contained capability that an agent can invoke
-// during its reasoning loop.
+// Tool is the interface that all task-callable tools must implement.
+// Each tool is a self-contained capability that a task executor can invoke.
 type Tool interface {
 	// Name returns the unique identifier for this tool.
 	Name() string
 
 	// Description returns a human-readable summary of what this tool does.
-	// This is provided to the agent's LLM for tool-selection reasoning.
+	// Used for diagnostics, logging, and CLI help output.
 	Description() string
 
 	// Execute runs the tool with the given JSON input and returns
@@ -26,7 +25,7 @@ type Tool interface {
 }
 
 // Registry is a thread-safe collection of registered tools.
-// Agents look up tools by name at runtime.
+// Task executors look up tools by name at runtime.
 type Registry struct {
 	tools map[string]Tool
 }

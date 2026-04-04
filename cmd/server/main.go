@@ -62,7 +62,7 @@ func main() {
 		"grpc_port", cfg.Server.GRPCPort,
 		"ws_port", cfg.Server.WSPort,
 		"health_port", cfg.Server.HealthPort,
-		"max_agents", cfg.Orchestrator.MaxConcurrentAgents,
+		"max_tasks", cfg.Orchestrator.MaxConcurrentTasks,
 	)
 
 	// --- 3. Initialize tool registry ---
@@ -83,7 +83,7 @@ func main() {
 		client := memory.NewQdrantClient(cfg.Memory.QdrantAddr, cfg.Memory.CollectionName)
 		vs, err := memory.NewVectorStore(embedder, client, logger)
 		if err != nil {
-			logger.Warn("memory store unavailable, running without RAG", "error", err)
+			logger.Warn("memory store unavailable, continuing without memory persistence", "error", err)
 		} else {
 			memStore = vs
 			logger.Info("memory store initialized",

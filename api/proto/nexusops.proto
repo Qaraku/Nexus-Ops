@@ -13,8 +13,8 @@ service NexusEngine {
   rpc GetWorkflowStatus(GetWorkflowStatusRequest) returns (GetWorkflowStatusResponse);
 
   // StreamEvents opens a server-streaming connection that emits
-  // real-time agent reasoning events for a given workflow.
-  rpc StreamEvents(StreamEventsRequest) returns (stream ReasoningEvent);
+  // real-time task execution events for a given workflow.
+  rpc StreamEvents(StreamEventsRequest) returns (stream ExecutionEvent);
 }
 
 message SubmitWorkflowRequest {
@@ -33,11 +33,11 @@ message GetWorkflowStatusRequest {
 message GetWorkflowStatusResponse {
   string workflow_id = 1;
   string status = 2;
-  repeated AgentStatusEntry agents = 3;
+  repeated TaskStatusEntry tasks = 3;
 }
 
-message AgentStatusEntry {
-  string agent_id = 1;
+message TaskStatusEntry {
+  string task_id = 1;
   string status = 2;
   string current_step = 3;
 }
@@ -46,8 +46,8 @@ message StreamEventsRequest {
   string workflow_id = 1;
 }
 
-message ReasoningEvent {
-  string agent_id = 1;
+message ExecutionEvent {
+  string task_id = 1;
   string step = 2;
   string content = 3;
   string tool_call = 4;

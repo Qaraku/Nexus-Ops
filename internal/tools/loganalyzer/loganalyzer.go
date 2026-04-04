@@ -13,14 +13,14 @@ import (
 	"strings"
 )
 
-// Input is the JSON schema the agent sends to the LogAnalyzer.
+// Input is the JSON schema passed to the log_analyzer tool.
 type Input struct {
 	File    string `json:"file"`              // Relative path under basePath (e.g. "syslog").
 	Pattern string `json:"pattern,omitempty"` // Regex pattern to match. Empty = return all.
 	Lines   int    `json:"lines,omitempty"`   // Max lines to return (tail). 0 = default.
 }
 
-// Output is the JSON result returned to the agent.
+// Output is the JSON result returned to the caller.
 type Output struct {
 	File      string   `json:"file"`
 	Pattern   string   `json:"pattern,omitempty"`

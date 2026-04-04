@@ -14,7 +14,7 @@ func TestLocalStore_SaveAndSearch(t *testing.T) {
 	rec := Record{
 		ID:        "rec-1",
 		Text:      "Task: Check disk space | Tool: shell | Result: 62% used",
-		AgentID:   "sre-disk",
+		ExecutorID:"sre-disk",
 		TaskID:    "check-disk",
 		Tool:      "shell",
 		CreatedAt: time.Now(),
@@ -172,7 +172,7 @@ func TestLocalStore_PreservesMetadata(t *testing.T) {
 		ID:         "meta-1",
 		Text:       "check disk space",
 		WorkflowID: "wf-123",
-		AgentID:    "sre-disk",
+		ExecutorID: "sre-disk",
 		TaskID:     "check-disk",
 		Tool:       "shell",
 		CreatedAt:  now,
@@ -190,8 +190,8 @@ func TestLocalStore_PreservesMetadata(t *testing.T) {
 	if r.WorkflowID != "wf-123" {
 		t.Errorf("WorkflowID = %q, want %q", r.WorkflowID, "wf-123")
 	}
-	if r.AgentID != "sre-disk" {
-		t.Errorf("AgentID = %q, want %q", r.AgentID, "sre-disk")
+	if r.ExecutorID != "sre-disk" {
+		t.Errorf("ExecutorID = %q, want %q", r.ExecutorID, "sre-disk")
 	}
 	if r.Tool != "shell" {
 		t.Errorf("Tool = %q, want %q", r.Tool, "shell")

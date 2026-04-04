@@ -1,7 +1,7 @@
-// Package orchestrator implements the core workflow DAG engine and the
-// agent scheduler. It is responsible for parsing workflow definitions,
-// resolving task dependencies, and dispatching work to agent goroutines
-// with proper context propagation and backpressure control.
+// Package orchestrator implements the core workflow DAG engine and a
+// bounded task scheduler. It parses workflow definitions, resolves task
+// dependencies, and dispatches work to worker goroutines with proper
+// context propagation and backpressure control.
 //
 // Key components:
 //   - DAG: Directed acyclic graph of task dependencies (dag.go)

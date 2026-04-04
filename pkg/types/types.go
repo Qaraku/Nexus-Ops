@@ -16,29 +16,30 @@ const (
 	WorkflowCancelled WorkflowStatus = "CANCELLED"
 )
 
-// AgentStatus represents the lifecycle state of an individual agent.
-type AgentStatus string
+// TaskStatus represents the lifecycle state of an individual task execution.
+// It is intentionally coarse-grained and is mainly useful for UI/status views.
+type TaskStatus string
 
 const (
-	AgentIdle     AgentStatus = "IDLE"
-	AgentRunning  AgentStatus = "RUNNING"
-	AgentFinished AgentStatus = "FINISHED"
-	AgentErrored  AgentStatus = "ERRORED"
+	TaskIdle     TaskStatus = "IDLE"
+	TaskRunning  TaskStatus = "RUNNING"
+	TaskFinished TaskStatus = "FINISHED"
+	TaskErrored  TaskStatus = "ERRORED"
 )
 
-// ReasoningEvent is emitted by an agent at each sub-step of its
-// reasoning loop and streamed to WebSocket clients in real-time.
-type ReasoningEvent struct {
-	AgentID   string    `json:"agent_id"`
-	Step      string    `json:"step"`                // "observe" | "think" | "act" | "reflect"
-	Content   string    `json:"content"`             // Human-readable reasoning text
+// ExecutionEvent represents a real-time progress signal emitted while a task
+// is executing. It is streamed to WebSocket and gRPC clients.
+type ExecutionEvent struct {
+	TaskID    string    `json:"task_id"`
+	Step      string    `json:"step"`                // e.g. "start" | "tool" | "finish" | "error"
+	Content   string    `json:"content"`             // Human-readable event message
 	ToolCall  string    `json:"tool_call,omitempty"` // Tool name invoked (if step == "act")
 	Timestamp time.Time `json:"timestamp"`
 }
 
-// TaskResult holds the final output of an agent's task execution.
+// TaskResult holds the final output of a task execution.
 type TaskResult struct {
-	AgentID  string        `json:"agent_id"`
+	ExecutorID string      `json:"executor_id"`
 	TaskID   string        `json:"task_id"`
 	Success  bool          `json:"success"`
 	Output   string        `json:"output"`

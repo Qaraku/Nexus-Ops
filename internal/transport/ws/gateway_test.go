@@ -18,8 +18,9 @@ import (
 )
 
 var testCfg = config.OrchestratorConfig{
-	MaxConcurrentAgents: 5,
+	MaxConcurrentTasks:  5,
 	WorkflowTimeout:     10 * time.Second,
+	TaskTimeout:         5 * time.Second,
 	SchedulerBufferSize: 100,
 }
 
@@ -27,14 +28,30 @@ const testWorkflowYAML = `
 name: ws-test
 tasks:
   - id: ws-task
-    agent: sre
-    prompt: "WebSocket test task"
-    tools: []
+    type: shell
+    payload:
+      command: "echo ws"
 `
+
+type stubTool struct{ name string }
+
+func (s stubTool) Name() string { return s.name }
+
+func (s stubTool) Description() string { return "stub tool" }
+
+func (s stubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+	select {
+	case <-time.After(10 * time.Millisecond):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return json.RawMessage(`{"ok":true}`), nil
+}
 
 func setupTestGateway(t *testing.T) (*Gateway, *engine.Engine) {
 	t.Helper()
 	reg := tools.NewRegistry()
+	reg.Register(stubTool{name: "shell"})
 	logger := slog.Default()
 	eng := engine.New(testCfg, reg, logger)
 	gw := NewGateway(eng, logger)
@@ -94,20 +111,20 @@ func TestWS_StreamEvents(t *testing.T) {
 	}
 	defer conn.Close()
 
-	var events []types.ReasoningEvent
+	var events []types.ExecutionEvent
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
 	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
 			break
 		}
-		var ev types.ReasoningEvent
-		if json.Unmarshal(msg, &ev) == nil && ev.AgentID != "" {
+		var ev types.ExecutionEvent
+		if json.Unmarshal(msg, &ev) == nil && ev.TaskID != "" {
 			events = append(events, ev)
 		}
 	}
 
-	t.Logf("received %d reasoning events via WebSocket", len(events))
+	t.Logf("received %d execution events via WebSocket", len(events))
 }
 
 func TestWS_InvalidWorkflowID(t *testing.T) {

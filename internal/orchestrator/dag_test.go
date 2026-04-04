@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"sort"
+	"strings"
 	"testing"
 )
 
@@ -11,18 +12,21 @@ func TestParseWorkflow_LinearChain(t *testing.T) {
 name: linear-test
 tasks:
   - id: task-a
-    agent: analyzer
-    prompt: "Step 1"
+		type: shell
+		payload:
+			command: "uptime"
   - id: task-b
-    agent: analyzer
-    prompt: "Step 2"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [task-a]
   - id: task-c
-    agent: analyzer
-    prompt: "Step 3"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [task-b]
 `
-	dag, err := ParseWorkflow([]byte(yaml))
+	dag, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
@@ -71,22 +75,26 @@ func TestParseWorkflow_FanOutFanIn(t *testing.T) {
 name: diamond
 tasks:
   - id: a
-    agent: sre
-    prompt: "root"
+		type: shell
+		payload:
+			command: "uptime"
   - id: b
-    agent: sre
-    prompt: "left"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [a]
   - id: c
-    agent: sre
-    prompt: "right"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [a]
   - id: d
-    agent: sre
-    prompt: "join"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [b, c]
 `
-	dag, err := ParseWorkflow([]byte(yaml))
+	dag, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
@@ -121,19 +129,22 @@ func TestParseWorkflow_CycleDetected(t *testing.T) {
 name: cyclic
 tasks:
   - id: x
-    agent: sre
-    prompt: "x"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [z]
   - id: y
-    agent: sre
-    prompt: "y"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [x]
   - id: z
-    agent: sre
-    prompt: "z"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [y]
 `
-	_, err := ParseWorkflow([]byte(yaml))
+	_, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
 	if err == nil {
 		t.Fatal("expected cycle detection error, got nil")
 	}
@@ -144,13 +155,15 @@ func TestParseWorkflow_DuplicateID(t *testing.T) {
 name: dup
 tasks:
   - id: a
-    agent: sre
-    prompt: "first"
+		type: shell
+		payload:
+			command: "uptime"
   - id: a
-    agent: sre
-    prompt: "duplicate"
+		type: shell
+		payload:
+			command: "uptime"
 `
-	_, err := ParseWorkflow([]byte(yaml))
+	_, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
 	if err == nil {
 		t.Fatal("expected duplicate ID error, got nil")
 	}
@@ -161,11 +174,12 @@ func TestParseWorkflow_UnknownDependency(t *testing.T) {
 name: bad-dep
 tasks:
   - id: a
-    agent: sre
-    prompt: "ok"
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [nonexistent]
 `
-	_, err := ParseWorkflow([]byte(yaml))
+	_, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
 	if err == nil {
 		t.Fatal("expected unknown dependency error, got nil")
 	}

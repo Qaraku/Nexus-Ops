@@ -17,7 +17,7 @@ server:
   ws_port: 8888
   log_level: "debug"
 orchestrator:
-  max_concurrent_agents: 5
+  max_concurrent_tasks: 5
 `
 	if err := os.WriteFile(path, []byte(yaml), 0644); err != nil {
 		t.Fatalf("write temp config: %v", err)
@@ -38,8 +38,8 @@ orchestrator:
 	if cfg.Server.LogLevel != "debug" {
 		t.Errorf("LogLevel = %q, want %q", cfg.Server.LogLevel, "debug")
 	}
-	if cfg.Orchestrator.MaxConcurrentAgents != 5 {
-		t.Errorf("MaxConcurrentAgents = %d, want 5", cfg.Orchestrator.MaxConcurrentAgents)
+	if cfg.Orchestrator.MaxConcurrentTasks != 5 {
+		t.Errorf("MaxConcurrentTasks = %d, want 5", cfg.Orchestrator.MaxConcurrentTasks)
 	}
 
 	// Defaults should be preserved for fields not overridden.

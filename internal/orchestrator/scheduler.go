@@ -10,44 +10,48 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// AgentFunc is the function signature that the scheduler uses to launch
-// an agent for a given task. It receives a context (for cancellation/timeout),
-// the task definition, and an event channel to stream reasoning steps.
+// ExecutorFunc is the function signature that the scheduler uses to execute
+// a given task. It receives a context (for cancellation/timeout), the task
+// definition, and an event channel to stream execution events.
 // It returns the final TaskResult.
-type AgentFunc func(ctx context.Context, task TaskDef, events chan<- types.ReasoningEvent) types.TaskResult
+type ExecutorFunc func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult
 
-// Scheduler manages concurrent agent execution with a bounded goroutine pool.
+// Scheduler manages concurrent task execution with a bounded goroutine pool.
 // It processes a DAG by dispatching ready tasks, respecting dependencies, and
 // collecting results via channels.
 type Scheduler struct {
 	maxConcurrent int
-	timeout       time.Duration
-	agentFn       AgentFunc
+	workflowTO    time.Duration
+	taskTO        time.Duration
+	execFn        ExecutorFunc
 	logger        *slog.Logger
 }
 
 // NewScheduler creates a scheduler with the given concurrency limit,
-// per-workflow timeout, and agent execution function.
-func NewScheduler(maxConcurrent int, timeout time.Duration, agentFn AgentFunc, logger *slog.Logger) *Scheduler {
+// per-workflow timeout, default per-task timeout, and executor function.
+func NewScheduler(maxConcurrent int, workflowTimeout, taskTimeout time.Duration, execFn ExecutorFunc, logger *slog.Logger) *Scheduler {
 	return &Scheduler{
 		maxConcurrent: maxConcurrent,
-		timeout:       timeout,
-		agentFn:       agentFn,
+		workflowTO:    workflowTimeout,
+		taskTO:        taskTimeout,
+		execFn:        execFn,
 		logger:        logger,
 	}
 }
 
 // Run executes a full workflow DAG. It returns all task results and streams
-// reasoning events on the provided event channel. The event channel is
+// execution events on the provided event channel. The event channel is
 // closed when the workflow completes.
 //
 // Concurrency model:
 //   - A semaphore (buffered channel) bounds the number of active goroutines.
 //   - Fan-out: each ready task is dispatched as an independent goroutine.
 //   - Fan-in: all goroutines write results to a single resultChan.
-//   - Context: a per-workflow timeout context cascades cancellation to all agents.
-func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.ReasoningEvent) ([]types.TaskResult, error) {
-	ctx, cancel := context.WithTimeout(ctx, s.timeout)
+//   - Context: a per-workflow timeout context cascades cancellation to all tasks.
+//   - Per-task timeout: each task is executed with its own timeout context
+//     (node override > scheduler default).
+func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.ExecutionEvent) ([]types.TaskResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.workflowTO)
 	defer cancel()
 
 	sem := make(chan struct{}, s.maxConcurrent) // Semaphore for backpressure
@@ -76,7 +80,7 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Reaso
 					defer func() { <-sem }()
 				case <-ctx.Done():
 					resultChan <- types.TaskResult{
-						AgentID: t.ID,
+						ExecutorID: t.ID,
 						TaskID:  t.ID,
 						Success: false,
 						Error:   ctx.Err().Error(),
@@ -84,8 +88,19 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Reaso
 					return
 				}
 
-				s.logger.Info("agent dispatched", "task", t.ID, "agent", t.Agent)
-				res := s.agentFn(ctx, t, events)
+				effectiveTO := s.taskTO
+				if t.Timeout != nil {
+					effectiveTO = *t.Timeout
+				}
+				taskCtx, taskCancel := context.WithTimeout(ctx, effectiveTO)
+				defer taskCancel()
+
+				s.logger.Info("task dispatched",
+					"task", t.ID,
+					"type", t.Type,
+					"timeout", effectiveTO,
+				)
+				res := s.execFn(taskCtx, t, events)
 				resultChan <- res
 			}(task)
 		}

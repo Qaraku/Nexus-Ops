@@ -16,7 +16,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// Input is the JSON schema the agent sends to the MetricsReader.
+// Input is the JSON schema passed to the metrics tool.
 type Input struct {
 	// Metric selects which metric to read.
 	// Supported: "cpu", "memory", "disk", "load", "all".

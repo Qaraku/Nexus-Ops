@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ import (
 
 // TestIntegration_RealTools submits a workflow that uses the real shell,
 // log_analyzer, and metrics tools and verifies that actual system data
-// flows through the agent reasoning loop end-to-end.
+// flows through the executor pipeline end-to-end.
 func TestIntegration_RealTools(t *testing.T) {
 	// Set up a temp log file for the log analyzer.
 	logDir := t.TempDir()
@@ -40,8 +41,9 @@ func TestIntegration_RealTools(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug}))
 
 	cfg := config.OrchestratorConfig{
-		MaxConcurrentAgents: 5,
+		MaxConcurrentTasks:  5,
 		WorkflowTimeout:     30 * time.Second,
+		TaskTimeout:         10 * time.Second,
 		SchedulerBufferSize: 200, // Large enough for all concurrent events.
 	}
 
@@ -51,20 +53,22 @@ func TestIntegration_RealTools(t *testing.T) {
 name: integration-health-check
 tasks:
   - id: check-disk
-    agent: sre-disk
-    prompt: "Check disk space usage"
-    tools: [shell]
+		type: shell
+		payload:
+			command: "df -h"
   - id: read-metrics
-    agent: sre-metrics
-    prompt: "Check cpu and system load"
-    tools: [metrics]
+		type: metrics
+		payload:
+			metric: "all"
   - id: scan-logs
-    agent: sre-logs
-    prompt: "Search for errors in log files"
-    tools: [log_analyzer]
+		type: log_analyzer
+		payload:
+			file: "syslog"
+			pattern: "(?i)error"
+			lines: 50
 `
 
-	id, err := eng.SubmitWorkflow(context.Background(), []byte(workflow))
+	id, err := eng.SubmitWorkflow(context.Background(), []byte(strings.ReplaceAll(workflow, "\t", "  ")))
 	if err != nil {
 		t.Fatalf("SubmitWorkflow: %v", err)
 	}
@@ -76,7 +80,7 @@ tasks:
 	}
 	defer cancel()
 
-	var events []types.ReasoningEvent
+	var events []types.ExecutionEvent
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -142,17 +146,17 @@ tasks:
 		}
 	}
 
-	// Verify we got reasoning events.
-	if len(events) < 12 {
-		// 3 tasks × 4 events (observe, think, act, reflect) = 12 minimum
-		t.Errorf("expected >= 12 events, got %d", len(events))
+	// Verify we got execution events.
+	if len(events) < 9 {
+		// 3 tasks × 3 events (start, tool, finish) = 9 minimum
+		t.Errorf("expected >= 9 events, got %d", len(events))
 	}
 
 	// Log some events for manual inspection.
 	t.Logf("Total events: %d", len(events))
 	for i, ev := range events {
 		if i < 15 {
-			t.Logf("  [%s] %s: %s (tool: %s)", ev.AgentID, ev.Step, ev.Content[:min(80, len(ev.Content))], ev.ToolCall)
+			t.Logf("  [%s] %s: %s (tool: %s)", ev.TaskID, ev.Step, ev.Content[:min(80, len(ev.Content))], ev.ToolCall)
 		}
 	}
 }

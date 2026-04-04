@@ -37,7 +37,7 @@ func rootCmd() *cobra.Command {
 		Short: "CLI client for the Nexus-Ops workflow engine",
 		Long: `nexus-cli connects to a running Nexus-Ops server via gRPC
 and provides commands to submit workflows, query status,
-and stream agent reasoning events in real-time.`,
+and stream task execution events in real-time.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -122,7 +122,7 @@ func statusCmd() *cobra.Command {
 				return err
 			}
 
-			f.WorkflowStatus(result.WorkflowID, result.Status, result.Agents)
+			f.WorkflowStatus(result.WorkflowID, result.Status, result.Tasks)
 			return nil
 		},
 	}
@@ -132,9 +132,9 @@ func statusCmd() *cobra.Command {
 func streamCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stream <workflow-id>",
-		Short: "Stream agent reasoning events in real-time",
+		Short: "Stream task execution events in real-time",
 		Long: `Opens a server-streaming gRPC connection and prints each
-reasoning event with colored formatting as agents execute.
+execution event with colored formatting as tasks execute.
 Press Ctrl+C to stop streaming.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -9,7 +9,7 @@ import (
 
 // VectorStore implements Store backed by a Qdrant vector database.
 // It combines an Embedder (text → vector) with a QdrantClient
-// (vector → storage/search) to provide semantic memory for agents.
+// (vector → storage/search) to provide semantic search over stored records.
 type VectorStore struct {
 	embedder Embedder
 	client   *QdrantClient
@@ -45,7 +45,7 @@ func (s *VectorStore) Save(ctx context.Context, rec Record) error {
 	payload := map[string]interface{}{
 		"text":        rec.Text,
 		"workflow_id": rec.WorkflowID,
-		"agent_id":    rec.AgentID,
+		"executor_id": rec.ExecutorID,
 		"task_id":     rec.TaskID,
 		"tool":        rec.Tool,
 		"created_at":  rec.CreatedAt.Format(time.RFC3339),
@@ -55,7 +55,7 @@ func (s *VectorStore) Save(ctx context.Context, rec Record) error {
 		return fmt.Errorf("memory: save: %w", err)
 	}
 
-	s.logger.Debug("memory record saved", "id", rec.ID, "agent", rec.AgentID)
+	s.logger.Debug("memory record saved", "id", rec.ID, "executor_id", rec.ExecutorID)
 	return nil
 }
 
@@ -75,7 +75,7 @@ func (s *VectorStore) Search(ctx context.Context, text string, limit int) ([]Rec
 			ID:         r.ID,
 			Text:       payloadString(r.Payload, "text"),
 			WorkflowID: payloadString(r.Payload, "workflow_id"),
-			AgentID:    payloadString(r.Payload, "agent_id"),
+			ExecutorID: payloadString(r.Payload, "executor_id"),
 			TaskID:     payloadString(r.Payload, "task_id"),
 			Tool:       payloadString(r.Payload, "tool"),
 			Score:      r.Score,

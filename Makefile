@@ -52,7 +52,10 @@ vet:
 
 ## proto: Generate Go code from protobuf definitions
 proto:
-	protoc --go_out=. --go-grpc_out=. api/proto/*.proto
+	protoc \
+		--go_out=. --go_opt=module=github.com/nexus-ops/nexus-ops \
+		--go-grpc_out=. --go-grpc_opt=module=github.com/nexus-ops/nexus-ops \
+		api/proto/*.proto
 
 ## docker-build: Build the Docker image
 docker-build:

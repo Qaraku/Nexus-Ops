@@ -1,4 +1,4 @@
-// Package engine ties together the orchestrator, agent runtime, and tool
+// Package engine ties together the orchestrator, task executor, and tool
 // registry into a single coordinating component. It manages the lifecycle
 // of multiple concurrent workflows, each identified by a unique ID, and
 // provides thread-safe access to workflow status and event streams.
@@ -11,9 +11,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nexus-ops/nexus-ops/internal/agent"
 	"github.com/nexus-ops/nexus-ops/internal/circuitbreaker"
 	"github.com/nexus-ops/nexus-ops/internal/config"
+	"github.com/nexus-ops/nexus-ops/internal/executor"
 	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/orchestrator"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
@@ -26,28 +26,28 @@ type WorkflowState struct {
 	Status  types.WorkflowStatus
 	Results []types.TaskResult
 	Error   string
-	// subscribers is a list of channels that receive reasoning events
+	// subscribers is a list of channels that receive execution events
 	// for this workflow (one per StreamEvents caller / WS client).
-	subscribers []chan types.ReasoningEvent
+	subscribers []chan types.ExecutionEvent
 }
 
 // Engine is the top-level coordinator that manages workflow submissions,
 // routes events to subscribers, and tracks workflow lifecycle.
 type Engine struct {
-	scheduler        *orchestrator.Scheduler
-	registry         *tools.Registry
-	memStore         memory.Store           // Optional RAG memory; nil disables memory features.
-	breaker          *circuitbreaker.Breaker // Optional circuit breaker for tool execution.
-	onCircuitReject  func()                 // Called when an agent tool call is rejected by open breaker.
-	logger           *slog.Logger
-	cfg              config.OrchestratorConfig
+	scheduler       *orchestrator.Scheduler
+	registry        *tools.Registry
+	memStore        memory.Store            // Optional memory store; nil disables persistence/search.
+	breaker         *circuitbreaker.Breaker // Optional circuit breaker for tool execution.
+	onCircuitReject func()                  // Called when a task execution is rejected by open breaker.
+	logger          *slog.Logger
+	cfg             config.OrchestratorConfig
 
 	mu        sync.RWMutex
 	workflows map[string]*WorkflowState
 }
 
 // New creates an Engine wired with the given config, tool registry, and logger.
-// memStore is optional: pass nil to disable agent memory features.
+// memStore is optional: pass nil to disable memory persistence/search.
 func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, memStore ...memory.Store) *Engine {
 	var store memory.Store
 	if len(memStore) > 0 {
@@ -62,25 +62,25 @@ func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.L
 		workflows: make(map[string]*WorkflowState),
 	}
 
-	// Build the agent function that the scheduler invokes per task.
-	agentFn := func(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ReasoningEvent) types.TaskResult {
-		a := agent.New(task.ID, registry, logger, 10)
-		if store != nil {
-			a.SetMemory(store)
-		}
+	// Build the executor function that the scheduler invokes per task.
+	execFn := func(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+		x := executor.New(task.ID, registry, logger)
 		if e.breaker != nil {
-			a.SetCircuitBreaker(e.breaker)
+			x.SetCircuitBreaker(e.breaker)
 		}
 		if e.onCircuitReject != nil {
-			a.OnCircuitReject(e.onCircuitReject)
+			x.OnCircuitReject(func(_ string, _ orchestrator.TaskType) {
+				e.onCircuitReject()
+			})
 		}
-		return a.Run(ctx, task.Prompt, task.Tools, events)
+		return x.Execute(ctx, task, events)
 	}
 
 	e.scheduler = orchestrator.NewScheduler(
-		cfg.MaxConcurrentAgents,
+		cfg.MaxConcurrentTasks,
 		cfg.WorkflowTimeout,
-		agentFn,
+		cfg.TaskTimeout,
+		execFn,
 		logger,
 	)
 
@@ -88,14 +88,14 @@ func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.L
 }
 
 // SetCircuitBreaker attaches a circuit breaker that will be propagated
-// to all agents created by the engine. Must be called before submitting
-// workflows.
+// to all task executors created by the engine. Must be called before
+// submitting workflows.
 func (e *Engine) SetCircuitBreaker(cb *circuitbreaker.Breaker) {
 	e.breaker = cb
 }
 
-// OnCircuitReject sets a callback invoked each time an agent's tool
-// execution is rejected by an open circuit breaker.
+// OnCircuitReject sets a callback invoked each time a tool execution is
+// rejected by an open circuit breaker.
 func (e *Engine) OnCircuitReject(fn func()) {
 	e.onCircuitReject = fn
 }
@@ -149,7 +149,7 @@ func (e *Engine) GetStatus(workflowID string) (WorkflowState, error) {
 // it. The caller should read from the channel until it is closed (when the
 // workflow completes). The returned cancel function removes the subscription.
 // If the workflow has already completed, the channel is returned pre-closed.
-func (e *Engine) Subscribe(workflowID string) (<-chan types.ReasoningEvent, func(), error) {
+func (e *Engine) Subscribe(workflowID string) (<-chan types.ExecutionEvent, func(), error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -158,7 +158,7 @@ func (e *Engine) Subscribe(workflowID string) (<-chan types.ReasoningEvent, func
 		return nil, nil, fmt.Errorf("engine: workflow %q not found", workflowID)
 	}
 
-	ch := make(chan types.ReasoningEvent, 64)
+	ch := make(chan types.ExecutionEvent, 64)
 
 	// If the workflow has already finished, close the channel immediately
 	// so the caller doesn't block forever.
@@ -188,7 +188,7 @@ func (e *Engine) runWorkflow(ctx context.Context, id string, dag *orchestrator.D
 	e.setStatus(id, types.WorkflowRunning)
 
 	// Internal event channel: the scheduler writes here, we fan-out to subscribers.
-	events := make(chan types.ReasoningEvent, e.cfg.SchedulerBufferSize)
+	events := make(chan types.ExecutionEvent, e.cfg.SchedulerBufferSize)
 
 	// Fan-out goroutine: broadcast events to all subscribers.
 	go func() {
@@ -218,7 +218,7 @@ func (e *Engine) runWorkflow(ctx context.Context, id string, dag *orchestrator.D
 
 // broadcast sends an event to all active subscribers of a workflow.
 // Non-blocking: if a subscriber's channel is full, the event is dropped.
-func (e *Engine) broadcast(workflowID string, ev types.ReasoningEvent) {
+func (e *Engine) broadcast(workflowID string, ev types.ExecutionEvent) {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
 

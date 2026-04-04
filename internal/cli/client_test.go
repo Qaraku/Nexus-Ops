@@ -19,7 +19,7 @@ type mockServer struct {
 	pb.UnimplementedNexusEngineServer
 	submitResp *pb.SubmitWorkflowResponse
 	statusResp *pb.GetWorkflowStatusResponse
-	events     []*pb.ReasoningEvent
+	events     []*pb.ExecutionEvent
 }
 
 func (m *mockServer) SubmitWorkflow(_ context.Context, req *pb.SubmitWorkflowRequest) (*pb.SubmitWorkflowResponse, error) {
@@ -39,14 +39,14 @@ func (m *mockServer) GetWorkflowStatus(_ context.Context, req *pb.GetWorkflowSta
 	return &pb.GetWorkflowStatusResponse{
 		WorkflowId: req.GetWorkflowId(),
 		Status:     "RUNNING",
-		Agents: []*pb.AgentStatusEntry{
-			{AgentId: "sre-1", Status: "RUNNING", CurrentStep: "act"},
-			{AgentId: "sre-2", Status: "COMPLETED"},
+		Tasks: []*pb.TaskStatusEntry{
+			{TaskId: "task-1", Status: "RUNNING", CurrentStep: "tool"},
+			{TaskId: "task-2", Status: "COMPLETED"},
 		},
 	}, nil
 }
 
-func (m *mockServer) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ReasoningEvent]) error {
+func (m *mockServer) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ExecutionEvent]) error {
 	for _, ev := range m.events {
 		if err := stream.Send(ev); err != nil {
 			return err
@@ -129,21 +129,21 @@ func TestWorkflowStatus(t *testing.T) {
 	if result.Status != "RUNNING" {
 		t.Errorf("Status = %q, want 'RUNNING'", result.Status)
 	}
-	if len(result.Agents) != 2 {
-		t.Fatalf("expected 2 agents, got %d", len(result.Agents))
+	if len(result.Tasks) != 2 {
+		t.Fatalf("expected 2 tasks, got %d", len(result.Tasks))
 	}
-	if result.Agents[0].AgentID != "sre-1" {
-		t.Errorf("first agent = %q, want 'sre-1'", result.Agents[0].AgentID)
+	if result.Tasks[0].TaskID != "task-1" {
+		t.Errorf("first task = %q, want 'task-1'", result.Tasks[0].TaskID)
 	}
 }
 
 func TestStreamEvents(t *testing.T) {
 	mock := &mockServer{
-		events: []*pb.ReasoningEvent{
-			{AgentId: "a1", Step: "observe", Content: "hello", TimestampUnix: time.Now().Unix()},
-			{AgentId: "a1", Step: "think", Content: "thinking", TimestampUnix: time.Now().Unix()},
-			{AgentId: "a1", Step: "act", Content: "acting", ToolCall: "shell", TimestampUnix: time.Now().Unix()},
-			{AgentId: "a1", Step: "reflect", Content: "done", TimestampUnix: time.Now().Unix()},
+		events: []*pb.ExecutionEvent{
+			{TaskId: "t1", Step: "start", Content: "task started", TimestampUnix: time.Now().Unix()},
+			{TaskId: "t1", Step: "tool", Content: "invoke shell", ToolCall: "shell", TimestampUnix: time.Now().Unix()},
+			{TaskId: "t1", Step: "finish", Content: "task finished", TimestampUnix: time.Now().Unix()},
+			{TaskId: "t1", Step: "finish", Content: "workflow done", TimestampUnix: time.Now().Unix()},
 		},
 	}
 
@@ -165,21 +165,21 @@ func TestStreamEvents(t *testing.T) {
 	}
 
 	// Verify event data was properly mapped.
-	if received[0].AgentID != "a1" {
-		t.Errorf("event[0].AgentID = %q, want 'a1'", received[0].AgentID)
+	if received[0].TaskID != "t1" {
+		t.Errorf("event[0].TaskID = %q, want 't1'", received[0].TaskID)
 	}
-	if received[2].ToolCall != "shell" {
-		t.Errorf("event[2].ToolCall = %q, want 'shell'", received[2].ToolCall)
+	if received[1].ToolCall != "shell" {
+		t.Errorf("event[1].ToolCall = %q, want 'shell'", received[1].ToolCall)
 	}
 }
 
 func TestStreamEvents_ContextCancel(t *testing.T) {
 	// Stream that would send many events but we cancel early.
-	events := make([]*pb.ReasoningEvent, 100)
+	events := make([]*pb.ExecutionEvent, 100)
 	for i := range events {
-		events[i] = &pb.ReasoningEvent{
-			AgentId:       "agent",
-			Step:          "observe",
+		events[i] = &pb.ExecutionEvent{
+			TaskId:        "task",
+			Step:          "tool",
 			Content:       "event",
 			TimestampUnix: time.Now().Unix(),
 		}

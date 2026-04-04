@@ -150,7 +150,7 @@ func TestQdrantClient_Search(t *testing.T) {
 					"payload": {
 						"text": "check disk space",
 						"tool": "shell",
-						"agent_id": "sre-disk"
+						"executor_id": "sre-disk"
 					}
 				},
 				{
@@ -235,7 +235,7 @@ func TestVectorStore_Integration(t *testing.T) {
 	})
 	mux.HandleFunc("/collections/test_collection/points/search", func(w http.ResponseWriter, r *http.Request) {
 		searchCalled = true
-		resp := `{"result":[{"id":"abc-123","score":0.88,"payload":{"text":"disk check","agent_id":"sre","tool":"shell","created_at":"2026-01-01T00:00:00Z"}}]}`
+		resp := `{"result":[{"id":"abc-123","score":0.88,"payload":{"text":"disk check","executor_id":"sre","tool":"shell","created_at":"2026-01-01T00:00:00Z"}}]}`
 		w.WriteHeader(http.StatusOK)
 		w.Write([]byte(resp))
 	})
@@ -259,7 +259,7 @@ func TestVectorStore_Integration(t *testing.T) {
 	err = store.Save(ctx, Record{
 		ID:      NewUUID(),
 		Text:    "check disk space",
-		AgentID: "sre-disk",
+		ExecutorID: "sre-disk",
 		Tool:    "shell",
 	})
 	if err != nil {
@@ -280,8 +280,8 @@ func TestVectorStore_Integration(t *testing.T) {
 	if len(results) != 1 {
 		t.Fatalf("expected 1 result, got %d", len(results))
 	}
-	if results[0].AgentID != "sre" {
-		t.Errorf("AgentID = %q, want %q", results[0].AgentID, "sre")
+	if results[0].ExecutorID != "sre" {
+		t.Errorf("ExecutorID = %q, want %q", results[0].ExecutorID, "sre")
 	}
 	if results[0].Tool != "shell" {
 		t.Errorf("Tool = %q, want %q", results[0].Tool, "shell")

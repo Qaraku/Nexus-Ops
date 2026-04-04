@@ -74,19 +74,19 @@ func (c *Client) WorkflowStatus(ctx context.Context, workflowID string) (*Status
 		return nil, fmt.Errorf("get status: %w", err)
 	}
 
-	agents := make([]AgentEntry, 0, len(resp.GetAgents()))
-	for _, a := range resp.GetAgents() {
-		agents = append(agents, AgentEntry{
-			AgentID:     a.GetAgentId(),
-			Status:      a.GetStatus(),
-			CurrentStep: a.GetCurrentStep(),
+	tasks := make([]TaskEntry, 0, len(resp.GetTasks()))
+	for _, t := range resp.GetTasks() {
+		tasks = append(tasks, TaskEntry{
+			TaskID:      t.GetTaskId(),
+			Status:      t.GetStatus(),
+			CurrentStep: t.GetCurrentStep(),
 		})
 	}
 
 	return &StatusResult{
 		WorkflowID: resp.GetWorkflowId(),
 		Status:     resp.GetStatus(),
-		Agents:     agents,
+		Tasks:      tasks,
 	}, nil
 }
 
@@ -94,7 +94,7 @@ func (c *Client) WorkflowStatus(ctx context.Context, workflowID string) (*Status
 type StatusResult struct {
 	WorkflowID string
 	Status     string
-	Agents     []AgentEntry
+	Tasks      []TaskEntry
 }
 
 // StreamEvents opens a server-streaming connection and calls the
@@ -122,7 +122,7 @@ func (c *Client) StreamEvents(ctx context.Context, workflowID string, handler fu
 		}
 
 		handler(EventData{
-			AgentID:   ev.GetAgentId(),
+			TaskID:    ev.GetTaskId(),
 			Step:      ev.GetStep(),
 			Content:   ev.GetContent(),
 			ToolCall:  ev.GetToolCall(),

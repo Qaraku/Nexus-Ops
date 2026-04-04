@@ -16,7 +16,7 @@ type EngineMetrics struct {
 	// WorkflowDuration tracks end-to-end workflow execution duration in seconds.
 	WorkflowDuration *Histogram
 
-	// TasksExecuted counts individual agent tasks executed, by status.
+	// TasksExecuted counts individual tasks executed, by status.
 	TasksExecuted *Counter
 
 	// TaskDuration tracks per-task execution duration in seconds.
@@ -69,7 +69,7 @@ func NewEngineMetrics() *EngineMetrics {
 		),
 		TasksExecuted: r.MustRegisterCounter(
 			"nexus_tasks_executed_total",
-			"Total number of agent tasks executed, labeled by status",
+			"Total number of tasks executed, labeled by status",
 		),
 		TaskDuration: r.MustRegisterHistogram(
 			"nexus_task_duration_seconds",

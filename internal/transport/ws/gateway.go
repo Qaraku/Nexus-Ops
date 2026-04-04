@@ -1,5 +1,5 @@
-// Package ws implements the WebSocket gateway that streams agent
-// reasoning events (chain-of-thought) to connected frontend clients
+// Package ws implements the WebSocket gateway that streams execution
+// events to connected frontend clients
 // in real-time. It reads from the orchestrator's event channel and
 // broadcasts JSON-encoded events to all active WebSocket connections.
 package ws
@@ -95,7 +95,7 @@ func (g *Gateway) handleHealth(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleConnect upgrades an HTTP connection to a WebSocket and begins
-// streaming reasoning events for the requested workflow.
+// streaming execution events for the requested workflow.
 //
 // Client connects to: ws://host:port/ws?workflow_id=<id>
 func (g *Gateway) handleConnect(w http.ResponseWriter, r *http.Request) {
@@ -145,7 +145,7 @@ func (g *Gateway) handleConnect(w http.ResponseWriter, r *http.Request) {
 // streamToClient reads from the event channel and writes JSON frames
 // to the WebSocket connection until the channel closes or the context
 // is cancelled.
-func (g *Gateway) streamToClient(ctx context.Context, conn *websocket.Conn, ch <-chan types.ReasoningEvent, unsub func(), workflowID string) {
+func (g *Gateway) streamToClient(ctx context.Context, conn *websocket.Conn, ch <-chan types.ExecutionEvent, unsub func(), workflowID string) {
 	defer unsub()
 	defer g.removeClient(conn)
 	defer conn.Close()

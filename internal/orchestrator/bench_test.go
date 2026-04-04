@@ -11,9 +11,9 @@ func BenchmarkParseWorkflow_SingleTask(b *testing.B) {
 name: bench
 tasks:
   - id: task1
-    agent: sre
-    prompt: "benchmark"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
 `)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -30,23 +30,23 @@ func BenchmarkParseWorkflow_DiamondDAG(b *testing.B) {
 name: diamond
 tasks:
   - id: root
-    agent: sre
-    prompt: "root"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: left
-    agent: sre
-    prompt: "left"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
     depends_on: [root]
   - id: right
-    agent: sre
-    prompt: "right"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
     depends_on: [root]
   - id: sink
-    agent: sre
-    prompt: "sink"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
     depends_on: [left, right]
 `)
 	b.ResetTimer()
@@ -64,45 +64,45 @@ func BenchmarkParseWorkflow_WideDAG(b *testing.B) {
 name: wide
 tasks:
   - id: t0
-    agent: sre
-    prompt: "t0"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t1
-    agent: sre
-    prompt: "t1"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t2
-    agent: sre
-    prompt: "t2"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t3
-    agent: sre
-    prompt: "t3"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t4
-    agent: sre
-    prompt: "t4"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t5
-    agent: sre
-    prompt: "t5"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t6
-    agent: sre
-    prompt: "t6"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t7
-    agent: sre
-    prompt: "t7"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t8
-    agent: sre
-    prompt: "t8"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: t9
-    agent: sre
-    prompt: "t9"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
 `)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -119,26 +119,26 @@ func BenchmarkDAG_Ready(b *testing.B) {
 name: ready-bench
 tasks:
   - id: a
-    agent: sre
-    prompt: "a"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: b
-    agent: sre
-    prompt: "b"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: c
-    agent: sre
-    prompt: "c"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
   - id: d
-    agent: sre
-    prompt: "d"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
     depends_on: [a, b]
   - id: e
-    agent: sre
-    prompt: "e"
-    tools: []
+    type: shell
+    payload:
+      command: "uptime"
     depends_on: [c]
 `)
 	dag, err := ParseWorkflow(yaml)

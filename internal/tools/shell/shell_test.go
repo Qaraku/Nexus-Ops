@@ -102,7 +102,7 @@ func TestExecuteNonZeroExit(t *testing.T) {
 	input, _ := json.Marshal(Input{Command: "ls /nonexistent_path_12345"})
 
 	raw, err := e.Execute(context.Background(), input)
-	// Non-zero exit is NOT an error — the agent sees stderr and exit_code.
+	// Non-zero exit is NOT an error — the caller sees stderr and exit_code.
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

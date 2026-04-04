@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"strings"
 	"sync"
@@ -14,31 +15,42 @@ import (
 )
 
 var testCfg = config.OrchestratorConfig{
-	MaxConcurrentAgents: 5,
+	MaxConcurrentTasks:  5,
 	WorkflowTimeout:     10 * time.Second,
+	TaskTimeout:         10 * time.Second,
 	SchedulerBufferSize: 100,
+}
+
+type stubTool struct{ name string }
+
+func (t stubTool) Name() string        { return t.name }
+func (t stubTool) Description() string { return "stub tool" }
+func (t stubTool) Execute(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
+	// Deterministic echo.
+	return input, nil
 }
 
 const testWorkflow = `
 name: test-workflow
 tasks:
   - id: step1
-    agent: sre
-    prompt: "First step"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
   - id: step2
-    agent: sre
-    prompt: "Second step"
-    tools: []
+		type: shell
+		payload:
+			command: "uptime"
     depends_on: [step1]
 `
 
 func TestEngine_SubmitAndComplete(t *testing.T) {
 	reg := tools.NewRegistry()
+	reg.Register(stubTool{name: "shell"})
 	logger := slog.Default()
 	eng := New(testCfg, reg, logger)
 
-	id, err := eng.SubmitWorkflow(context.Background(), []byte(testWorkflow))
+	id, err := eng.SubmitWorkflow(context.Background(), []byte(strings.ReplaceAll(testWorkflow, "\t", "  ")))
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
@@ -72,10 +84,11 @@ func TestEngine_SubmitAndComplete(t *testing.T) {
 
 func TestEngine_Subscribe(t *testing.T) {
 	reg := tools.NewRegistry()
+	reg.Register(stubTool{name: "shell"})
 	logger := slog.Default()
 	eng := New(testCfg, reg, logger)
 
-	id, err := eng.SubmitWorkflow(context.Background(), []byte(testWorkflow))
+	id, err := eng.SubmitWorkflow(context.Background(), []byte(strings.ReplaceAll(testWorkflow, "\t", "  ")))
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
@@ -87,7 +100,7 @@ func TestEngine_Subscribe(t *testing.T) {
 	defer cancel()
 
 	// Collect events until the channel closes.
-	var events []types.ReasoningEvent
+	var events []types.ExecutionEvent
 	var wg sync.WaitGroup
 	wg.Add(1)
 	go func() {
@@ -100,7 +113,7 @@ func TestEngine_Subscribe(t *testing.T) {
 	wg.Wait()
 
 	if len(events) == 0 {
-		t.Fatal("expected at least 1 reasoning event via subscription")
+		t.Fatal("expected at least 1 execution event via subscription")
 	}
 }
 
