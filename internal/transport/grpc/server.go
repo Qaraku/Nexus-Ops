@@ -90,14 +90,24 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 		return nil, status.Error(codes.InvalidArgument, "workflow_id is required")
 	}
 
-	state, err := h.engine.GetStatus(req.GetWorkflowId())
+	snapshot, err := h.engine.GetWorkflowSnapshot(ctx, req.GetWorkflowId())
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "%v", err)
 	}
 
+	tasks := make([]*pb.TaskStatusEntry, 0, len(snapshot.Tasks))
+	for _, task := range snapshot.Tasks {
+		tasks = append(tasks, &pb.TaskStatusEntry{
+			TaskId:      task.TaskID,
+			Status:      string(task.Status),
+			CurrentStep: task.CurrentStep,
+		})
+	}
+
 	return &pb.GetWorkflowStatusResponse{
-		WorkflowId: state.ID,
-		Status:     string(state.Status),
+		WorkflowId: snapshot.Workflow.WorkflowID,
+		Status:     string(snapshot.Workflow.Status),
+		Tasks:      tasks,
 	}, nil
 }
 

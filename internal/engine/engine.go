@@ -1,14 +1,15 @@
 // Package engine ties together the orchestrator, task executor, and tool
 // registry into a single coordinating component. It manages the lifecycle
-// of multiple concurrent workflows, each identified by a unique ID, and
-// provides thread-safe access to workflow status and event streams.
+// of multiple concurrent workflows and delegates state persistence to
+// repository.Store instead of in-memory workflow maps.
 package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
+	"sort"
 	"time"
 
 	"github.com/nexus-ops/nexus-ops/internal/circuitbreaker"
@@ -16,50 +17,61 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/executor"
 	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/orchestrator"
+	"github.com/nexus-ops/nexus-ops/internal/repository"
+	repoinmemory "github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// WorkflowState holds the runtime state of a single workflow execution.
+var errStateStoreNotConfigured = errors.New("engine: repository store is not configured")
+
+// WorkflowState holds a persisted snapshot of a workflow execution.
 type WorkflowState struct {
 	ID      string
 	Status  types.WorkflowStatus
 	Results []types.TaskResult
 	Error   string
-	// subscribers is a list of channels that receive execution events
-	// for this workflow (one per StreamEvents caller / WS client).
-	subscribers []chan types.ExecutionEvent
 }
 
 // Engine is the top-level coordinator that manages workflow submissions,
-// routes events to subscribers, and tracks workflow lifecycle.
+// routes events to subscribers, and persists workflow lifecycle data.
 type Engine struct {
 	scheduler       *orchestrator.Scheduler
 	registry        *tools.Registry
+	stateStore      repository.Store
 	memStore        memory.Store            // Optional memory store; nil disables persistence/search.
 	breaker         *circuitbreaker.Breaker // Optional circuit breaker for tool execution.
 	onCircuitReject func()                  // Called when a task execution is rejected by open breaker.
 	logger          *slog.Logger
 	cfg             config.OrchestratorConfig
-
-	mu        sync.RWMutex
-	workflows map[string]*WorkflowState
+	subscribers     *subscriberHub
 }
 
-// New creates an Engine wired with the given config, tool registry, and logger.
-// memStore is optional: pass nil to disable memory persistence/search.
+// New creates an Engine and injects a default in-memory repository store.
+// 生产环境请优先使用 NewWithStore 注入 MySQL 实现。
 func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, memStore ...memory.Store) *Engine {
-	var store memory.Store
+	return NewWithStore(cfg, registry, logger, repoinmemory.New(), memStore...)
+}
+
+// NewWithStore creates an Engine with an explicit repository store injection.
+// memStore is optional: pass nil to disable memory persistence/search.
+func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, stateStore repository.Store, memStore ...memory.Store) *Engine {
+	var vectorStore memory.Store
 	if len(memStore) > 0 {
-		store = memStore[0]
+		vectorStore = memStore[0]
+	}
+
+	if logger == nil {
+		logger = slog.Default()
 	}
 
 	e := &Engine{
-		registry:  registry,
-		memStore:  store,
-		logger:    logger,
-		cfg:       cfg,
-		workflows: make(map[string]*WorkflowState),
+		registry:    registry,
+		stateStore:  stateStore,
+		memStore:    vectorStore,
+		logger:      logger,
+		cfg:         cfg,
+		subscribers: newSubscriberHub(),
 	}
 
 	// Build the executor function that the scheduler invokes per task.
@@ -100,25 +112,60 @@ func (e *Engine) OnCircuitReject(fn func()) {
 	e.onCircuitReject = fn
 }
 
-// SubmitWorkflow parses the YAML definition, registers the workflow, and
-// begins asynchronous execution. Returns the generated workflow ID.
+// SubmitWorkflow parses the YAML definition, persists initial workflow/task records,
+// and begins asynchronous execution. Returns the generated workflow ID.
 func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, error) {
+	if e.stateStore == nil {
+		return "", errStateStoreNotConfigured
+	}
+
 	dag, err := orchestrator.ParseWorkflow(yamlData)
 	if err != nil {
 		return "", fmt.Errorf("engine: %w", err)
 	}
 
 	id := fmt.Sprintf("wf-%d", time.Now().UnixNano())
+	now := time.Now().UTC()
 
-	state := &WorkflowState{
-		ID:     id,
-		Status: types.WorkflowPending,
+	// 在一个事务里完成工作流主记录与任务快照初始化，避免出现半写入状态。
+	err = e.stateStore.RunInTx(ctx, func(txCtx context.Context, tx repository.TxStore) error {
+		if err := tx.SaveWorkflow(txCtx, repository.Workflow{
+			WorkflowID:  id,
+			Status:      types.WorkflowPending,
+			Version:     1,
+			SubmittedAt: now,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		}); err != nil {
+			return err
+		}
+
+		tasks := make([]orchestrator.TaskDef, 0, len(dag.Nodes))
+		for _, node := range dag.Nodes {
+			tasks = append(tasks, node.Task)
+		}
+		sort.Slice(tasks, func(i, j int) bool { return tasks[i].ID < tasks[j].ID })
+
+		for _, task := range tasks {
+			if err := tx.UpsertTask(txCtx, repository.WorkflowTask{
+				WorkflowID:  id,
+				TaskID:      task.ID,
+				Status:      types.TaskIdle,
+				CurrentStep: "queued",
+				Version:     1,
+				CreatedAt:   now,
+				UpdatedAt:   now,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("engine: persist initial workflow state: %w", err)
 	}
 
-	e.mu.Lock()
-	e.workflows[id] = state
-	e.mu.Unlock()
-
+	e.subscribers.openWorkflow(id)
 	e.logger.Info("workflow submitted", "workflow_id", id)
 
 	// Launch workflow execution in a background goroutine.
@@ -128,133 +175,268 @@ func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, e
 	return id, nil
 }
 
-// GetStatus returns a snapshot of the current workflow state. The returned
-// value is a copy, safe to read without synchronization.
-func (e *Engine) GetStatus(workflowID string) (WorkflowState, error) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-
-	state, ok := e.workflows[workflowID]
-	if !ok {
-		return WorkflowState{}, fmt.Errorf("engine: workflow %q not found", workflowID)
+// GetWorkflowSnapshot returns the latest persisted workflow + task snapshot.
+func (e *Engine) GetWorkflowSnapshot(ctx context.Context, workflowID string) (repository.WorkflowSnapshot, error) {
+	if e.stateStore == nil {
+		return repository.WorkflowSnapshot{}, errStateStoreNotConfigured
 	}
-	// Return a shallow copy so callers never race with the background goroutine.
-	snap := *state
-	snap.Results = make([]types.TaskResult, len(state.Results))
-	copy(snap.Results, state.Results)
-	return snap, nil
+	if workflowID == "" {
+		return repository.WorkflowSnapshot{}, errors.New("engine: workflow id is required")
+	}
+
+	snapshot, err := e.stateStore.GetWorkflowSnapshot(ctx, workflowID)
+	if err != nil {
+		return repository.WorkflowSnapshot{}, fmt.Errorf("engine: get workflow snapshot %q: %w", workflowID, err)
+	}
+	return snapshot, nil
 }
 
-// Subscribe creates a new event channel for the given workflow and returns
-// it. The caller should read from the channel until it is closed (when the
-// workflow completes). The returned cancel function removes the subscription.
-// If the workflow has already completed, the channel is returned pre-closed.
-func (e *Engine) Subscribe(workflowID string) (<-chan types.ExecutionEvent, func(), error) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
+// GetStatus returns a workflow state view assembled from persisted snapshot data.
+func (e *Engine) GetStatus(workflowID string) (WorkflowState, error) {
+	snapshot, err := e.GetWorkflowSnapshot(context.Background(), workflowID)
+	if err != nil {
+		return WorkflowState{}, err
+	}
 
-	state, ok := e.workflows[workflowID]
-	if !ok {
-		return nil, nil, fmt.Errorf("engine: workflow %q not found", workflowID)
+	results := make([]types.TaskResult, 0, len(snapshot.Tasks))
+	for _, task := range snapshot.Tasks {
+		results = append(results, taskSnapshotToResult(task))
+	}
+
+	return WorkflowState{
+		ID:      snapshot.Workflow.WorkflowID,
+		Status:  snapshot.Workflow.Status,
+		Results: results,
+		Error:   snapshot.Workflow.Error,
+	}, nil
+}
+
+// Subscribe creates a new event channel for the given workflow and returns it.
+// If the workflow is already in terminal state, the channel is returned pre-closed.
+func (e *Engine) Subscribe(workflowID string) (<-chan types.ExecutionEvent, func(), error) {
+	if e.stateStore == nil {
+		return nil, nil, errStateStoreNotConfigured
+	}
+
+	workflow, err := e.stateStore.GetWorkflow(context.Background(), workflowID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("engine: subscribe workflow %q: %w", workflowID, err)
 	}
 
 	ch := make(chan types.ExecutionEvent, 64)
-
-	// If the workflow has already finished, close the channel immediately
-	// so the caller doesn't block forever.
-	if state.Status == types.WorkflowCompleted || state.Status == types.WorkflowFailed || state.Status == types.WorkflowCancelled {
+	if isTerminalWorkflowStatus(workflow.Status) {
 		close(ch)
 		return ch, func() {}, nil
 	}
 
-	state.subscribers = append(state.subscribers, ch)
-
+	e.subscribers.add(workflowID, ch)
 	cancel := func() {
-		e.mu.Lock()
-		defer e.mu.Unlock()
-		for i, sub := range state.subscribers {
-			if sub == ch {
-				state.subscribers = append(state.subscribers[:i], state.subscribers[i+1:]...)
-				break
-			}
-		}
+		e.subscribers.remove(workflowID, ch)
 	}
-
 	return ch, cancel, nil
 }
 
-// runWorkflow is the background goroutine that drives a workflow to completion.
-func (e *Engine) runWorkflow(ctx context.Context, id string, dag *orchestrator.DAG) {
-	e.setStatus(id, types.WorkflowRunning)
+// runWorkflow drives a workflow to completion and persists all state transitions.
+func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orchestrator.DAG) {
+	defer e.subscribers.closeWorkflow(workflowID)
 
-	// Internal event channel: the scheduler writes here, we fan-out to subscribers.
+	if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowRunning, ""); err != nil {
+		e.logger.Error("failed to persist workflow running state", "workflow_id", workflowID, "error", err)
+	}
+
+	// Internal event channel: the scheduler writes here, we fan-out and persist.
 	events := make(chan types.ExecutionEvent, e.cfg.SchedulerBufferSize)
+	fanoutDone := make(chan struct{})
 
-	// Fan-out goroutine: broadcast events to all subscribers.
 	go func() {
+		defer close(fanoutDone)
 		for ev := range events {
-			e.broadcast(id, ev)
+			e.subscribers.broadcast(workflowID, ev)
+			if err := e.persistExecutionEvent(workflowID, ev); err != nil {
+				e.logger.Error("failed to persist execution event", "workflow_id", workflowID, "task_id", ev.TaskID, "step", ev.Step, "error", err)
+			}
 		}
-		// Workflow done — close all subscriber channels.
-		e.closeSubscribers(id)
 	}()
 
-	results, err := e.scheduler.Run(ctx, dag, events)
+	results, runErr := e.scheduler.Run(ctx, dag, events)
 	close(events)
+	<-fanoutDone
 
-	e.mu.Lock()
-	state := e.workflows[id]
-	state.Results = results
-	if err != nil {
-		state.Status = types.WorkflowFailed
-		state.Error = err.Error()
-		e.logger.Error("workflow failed", "workflow_id", id, "error", err)
-	} else {
-		state.Status = types.WorkflowCompleted
-		e.logger.Info("workflow completed", "workflow_id", id, "tasks", len(results))
-	}
-	e.mu.Unlock()
-}
-
-// broadcast sends an event to all active subscribers of a workflow.
-// Non-blocking: if a subscriber's channel is full, the event is dropped.
-func (e *Engine) broadcast(workflowID string, ev types.ExecutionEvent) {
-	e.mu.RLock()
-	defer e.mu.RUnlock()
-
-	state, ok := e.workflows[workflowID]
-	if !ok {
-		return
-	}
-	for _, ch := range state.subscribers {
-		select {
-		case ch <- ev:
-		default:
-			// Subscriber too slow — drop to preserve liveness.
+	for _, result := range results {
+		if err := e.persistTaskResult(workflowID, result); err != nil {
+			e.logger.Error("failed to persist task result", "workflow_id", workflowID, "task_id", result.TaskID, "error", err)
 		}
 	}
-}
 
-// closeSubscribers closes all subscriber channels for a workflow.
-func (e *Engine) closeSubscribers(workflowID string) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	state, ok := e.workflows[workflowID]
-	if !ok {
+	if runErr != nil {
+		e.logger.Error("workflow failed", "workflow_id", workflowID, "error", runErr)
+		if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowFailed, runErr.Error()); err != nil {
+			e.logger.Error("failed to persist workflow failed state", "workflow_id", workflowID, "error", err)
+		}
 		return
 	}
-	for _, ch := range state.subscribers {
-		close(ch)
+
+	if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowCompleted, ""); err != nil {
+		e.logger.Error("failed to persist workflow completed state", "workflow_id", workflowID, "error", err)
+		return
 	}
-	state.subscribers = nil
+	e.logger.Info("workflow completed", "workflow_id", workflowID, "tasks", len(results))
 }
 
-// setStatus atomically updates a workflow's status.
-func (e *Engine) setStatus(id string, status types.WorkflowStatus) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if state, ok := e.workflows[id]; ok {
-		state.Status = status
+func (e *Engine) transitionWorkflowStatusWithRetry(workflowID string, to types.WorkflowStatus, errMsg string) error {
+	if e.stateStore == nil {
+		return errStateStoreNotConfigured
 	}
+
+	const maxRetries = 3
+	for i := 0; i < maxRetries; i++ {
+		current, err := e.stateStore.GetWorkflow(context.Background(), workflowID)
+		if err != nil {
+			return err
+		}
+		if current.Status == to {
+			return nil
+		}
+
+		now := time.Now().UTC()
+		transition := repository.WorkflowStatusTransition{
+			WorkflowID:      workflowID,
+			ExpectedVersion: current.Version,
+			ToStatus:        to,
+			Error:           errMsg,
+			UpdatedAt:       now,
+		}
+
+		// 仅在首次进入 RUNNING 时写 started_at，避免并发重试污染时间语义。
+		if to == types.WorkflowRunning && current.StartedAt == nil {
+			transition.StartedAt = &now
+		}
+		if isTerminalWorkflowStatus(to) {
+			transition.FinishedAt = &now
+		}
+
+		if _, err := e.stateStore.TransitionWorkflowStatus(context.Background(), transition); err != nil {
+			if errors.Is(err, repository.ErrVersionConflict) {
+				continue
+			}
+			return err
+		}
+		return nil
+	}
+
+	return repository.ErrVersionConflict
+}
+
+func (e *Engine) persistExecutionEvent(workflowID string, ev types.ExecutionEvent) error {
+	if e.stateStore == nil {
+		return errStateStoreNotConfigured
+	}
+	if ev.TaskID == "" {
+		return nil
+	}
+
+	eventAt := ev.Timestamp.UTC()
+	if eventAt.IsZero() {
+		eventAt = time.Now().UTC()
+	}
+
+	if err := e.stateStore.AppendTaskLog(context.Background(), repository.TaskLog{
+		WorkflowID: workflowID,
+		TaskID:     ev.TaskID,
+		Step:       ev.Step,
+		Content:    ev.Content,
+		ToolCall:   ev.ToolCall,
+		OccurredAt: eventAt,
+		CreatedAt:  eventAt,
+	}); err != nil {
+		return err
+	}
+
+	taskStatus := types.TaskRunning
+	errText := ""
+	var startedAt *time.Time
+	var finishedAt *time.Time
+
+	switch ev.Step {
+	case "start":
+		ts := eventAt
+		startedAt = &ts
+		taskStatus = types.TaskRunning
+	case "tool":
+		taskStatus = types.TaskRunning
+	case "finish":
+		ts := eventAt
+		finishedAt = &ts
+		taskStatus = types.TaskFinished
+	case "error":
+		ts := eventAt
+		finishedAt = &ts
+		taskStatus = types.TaskErrored
+		errText = ev.Content
+	default:
+		taskStatus = types.TaskRunning
+	}
+
+	return e.stateStore.UpsertTask(context.Background(), repository.WorkflowTask{
+		WorkflowID:  workflowID,
+		TaskID:      ev.TaskID,
+		Status:      taskStatus,
+		CurrentStep: ev.Step,
+		Error:       errText,
+		StartedAt:   startedAt,
+		FinishedAt:  finishedAt,
+		UpdatedAt:   eventAt,
+		CreatedAt:   eventAt,
+	})
+}
+
+func (e *Engine) persistTaskResult(workflowID string, result types.TaskResult) error {
+	if e.stateStore == nil {
+		return errStateStoreNotConfigured
+	}
+	if result.TaskID == "" {
+		return nil
+	}
+
+	now := time.Now().UTC()
+	status := types.TaskFinished
+	step := "finish"
+	if !result.Success {
+		status = types.TaskErrored
+		step = "error"
+	}
+
+	return e.stateStore.UpsertTask(context.Background(), repository.WorkflowTask{
+		WorkflowID:  workflowID,
+		TaskID:      result.TaskID,
+		Status:      status,
+		CurrentStep: step,
+		Output:      result.Output,
+		Error:       result.Error,
+		FinishedAt:  &now,
+		UpdatedAt:   now,
+		CreatedAt:   now,
+	})
+}
+
+func isTerminalWorkflowStatus(status types.WorkflowStatus) bool {
+	return status == types.WorkflowCompleted || status == types.WorkflowFailed || status == types.WorkflowCancelled
+}
+
+func taskSnapshotToResult(task repository.WorkflowTask) types.TaskResult {
+	result := types.TaskResult{
+		ExecutorID: task.TaskID,
+		TaskID:     task.TaskID,
+		Output:     task.Output,
+		Error:      task.Error,
+	}
+	switch task.Status {
+	case types.TaskFinished:
+		result.Success = true
+	case types.TaskErrored:
+		result.Success = false
+	default:
+		result.Success = false
+	}
+	return result
 }

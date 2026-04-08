@@ -108,11 +108,25 @@ func (h *testHandler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflow
 	if req.GetWorkflowId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "workflow_id is required")
 	}
-	state, err := h.engine.GetStatus(req.GetWorkflowId())
+	snapshot, err := h.engine.GetWorkflowSnapshot(ctx, req.GetWorkflowId())
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "%v", err)
 	}
-	return &pb.GetWorkflowStatusResponse{WorkflowId: state.ID, Status: string(state.Status)}, nil
+
+	tasks := make([]*pb.TaskStatusEntry, 0, len(snapshot.Tasks))
+	for _, task := range snapshot.Tasks {
+		tasks = append(tasks, &pb.TaskStatusEntry{
+			TaskId:      task.TaskID,
+			Status:      string(task.Status),
+			CurrentStep: task.CurrentStep,
+		})
+	}
+
+	return &pb.GetWorkflowStatusResponse{
+		WorkflowId: snapshot.Workflow.WorkflowID,
+		Status:     string(snapshot.Workflow.Status),
+		Tasks:      tasks,
+	}, nil
 }
 
 func (h *testHandler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ExecutionEvent]) error {

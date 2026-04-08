@@ -299,6 +299,12 @@ func (s *Store) CreateWorkflow(ctx context.Context, workflow repository.Workflow
 	return s.createWorkflow(ctx, s.db, workflow)
 }
 
+// SaveWorkflow 保存工作流主记录。
+// 该方法是 CreateWorkflow 的语义别名，便于业务侧表达。
+func (s *Store) SaveWorkflow(ctx context.Context, workflow repository.Workflow) error {
+	return s.CreateWorkflow(ctx, workflow)
+}
+
 // TransitionWorkflowStatus 以乐观锁方式更新工作流状态。
 func (s *Store) TransitionWorkflowStatus(ctx context.Context, transition repository.WorkflowStatusTransition) (repository.Workflow, error) {
 	if err := s.ensureOpen(); err != nil {
@@ -432,6 +438,10 @@ func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) 
 }
 
 func (txs *txStore) CreateWorkflow(ctx context.Context, workflow repository.Workflow) error {
+	return txs.store.createWorkflow(ctx, txs.tx, workflow)
+}
+
+func (txs *txStore) SaveWorkflow(ctx context.Context, workflow repository.Workflow) error {
 	return txs.store.createWorkflow(ctx, txs.tx, workflow)
 }
 

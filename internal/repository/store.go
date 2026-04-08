@@ -5,6 +5,10 @@ import "context"
 // TxStore 约束事务内允许执行的写操作。
 // 通过将事务能力显式化，避免在业务层泄漏具体数据库实现。
 type TxStore interface {
+	// SaveWorkflow 保存新的工作流主记录。
+	// 与 CreateWorkflow 语义一致，保留该命名用于业务侧可读性。
+	SaveWorkflow(ctx context.Context, workflow Workflow) error
+	// CreateWorkflow 保留为兼容别名，后续可逐步迁移到 SaveWorkflow。
 	CreateWorkflow(ctx context.Context, workflow Workflow) error
 	TransitionWorkflowStatus(ctx context.Context, transition WorkflowStatusTransition) (Workflow, error)
 	UpsertTask(ctx context.Context, task WorkflowTask) error

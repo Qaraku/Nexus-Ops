@@ -23,6 +23,9 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/middleware"
 	"github.com/nexus-ops/nexus-ops/internal/observability"
 	"github.com/nexus-ops/nexus-ops/internal/ratelimit"
+	"github.com/nexus-ops/nexus-ops/internal/repository"
+	repoinmemory "github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
+	repomysql "github.com/nexus-ops/nexus-ops/internal/repository/mysql"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/internal/tools/loganalyzer"
 	"github.com/nexus-ops/nexus-ops/internal/tools/metrics"
@@ -114,8 +117,24 @@ func main() {
 		engineMetrics.RateLimited.Inc("method", method)
 	}
 
+	// --- 5b. Initialize workflow state store (MySQL preferred) ---
+	var stateStore repository.Store
+	mysqlDSN := os.Getenv("NEXUSOPS_MYSQL_DSN")
+	if mysqlDSN != "" {
+		mysqlStore, openErr := repomysql.Open(mysqlDSN)
+		if openErr != nil {
+			logger.Error("failed to initialize mysql workflow store", "error", openErr)
+			os.Exit(1)
+		}
+		stateStore = mysqlStore
+		logger.Info("workflow state store initialized", "backend", "mysql")
+	} else {
+		stateStore = repoinmemory.New()
+		logger.Warn("NEXUSOPS_MYSQL_DSN is not set, using in-memory workflow store (development only)")
+	}
+
 	// --- 6. Initialize the engine ---
-	eng := engine.New(cfg.Orchestrator, registry, logger, memStore)
+	eng := engine.NewWithStore(cfg.Orchestrator, registry, logger, stateStore, memStore)
 
 	// --- 6a. Initialize circuit breaker for tool execution ---
 	cbMaxFail := cfg.CircuitBreaker.MaxFailures
@@ -219,6 +238,9 @@ func main() {
 	logger.Info("shutdown signal received, draining connections...")
 	grpcSrv.GracefulStop()
 	wsGateway.Shutdown(context.Background())
+	if stateStore != nil {
+		stateStore.Close()
+	}
 	if memStore != nil {
 		memStore.Close()
 	}
