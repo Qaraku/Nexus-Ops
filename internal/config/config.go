@@ -9,6 +9,7 @@ type Config struct {
 	Server         ServerConfig         `yaml:"server"`
 	Orchestrator   OrchestratorConfig   `yaml:"orchestrator"`
 	Memory         MemoryConfig         `yaml:"memory"`
+	Webhook        WebhookConfig        `yaml:"webhook"`
 	Tools          ToolsConfig          `yaml:"tools"`
 	RateLimit      RateLimitConfig      `yaml:"rate_limit"`
 	CircuitBreaker CircuitBreakerConfig `yaml:"circuit_breaker"`
@@ -36,6 +37,16 @@ type MemoryConfig struct {
 	QdrantAddr     string `yaml:"qdrant_addr"`
 	CollectionName string `yaml:"collection_name"`
 	EmbeddingDim   int    `yaml:"embedding_dim"`
+}
+
+// WebhookConfig controls Git Webhook HTTP ingestion.
+type WebhookConfig struct {
+	Enabled       bool          `yaml:"enabled"`
+	Port          int           `yaml:"port"`
+	Path          string        `yaml:"path"`
+	Secret        string        `yaml:"secret"`
+	SubmitTimeout time.Duration `yaml:"submit_timeout"`
+	MaxBodyBytes  int64         `yaml:"max_body_bytes"`
 }
 
 // ToolsConfig aggregates configuration for all registered DevOps tools.

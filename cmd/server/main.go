@@ -31,6 +31,7 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/tools/metrics"
 	"github.com/nexus-ops/nexus-ops/internal/tools/shell"
 	grpctransport "github.com/nexus-ops/nexus-ops/internal/transport/grpc"
+	httpwebhook "github.com/nexus-ops/nexus-ops/internal/transport/http/webhook"
 	"github.com/nexus-ops/nexus-ops/internal/transport/ws"
 	"google.golang.org/grpc"
 )
@@ -224,6 +225,33 @@ func main() {
 		}
 	}()
 
+	// --- 9a. Start Git Webhook server (optional) ---
+	var webhookSrv *httpwebhook.Server
+	if cfg.Webhook.Enabled {
+		webhookSecret := cfg.Webhook.Secret
+		if envSecret := os.Getenv("NEXUSOPS_WEBHOOK_SECRET"); envSecret != "" {
+			webhookSecret = envSecret
+		}
+
+		webhookSrv, err = httpwebhook.NewServer(eng, logger, httpwebhook.Config{
+			Secret:        webhookSecret,
+			Path:          cfg.Webhook.Path,
+			MaxBodyBytes:  cfg.Webhook.MaxBodyBytes,
+			SubmitTimeout: cfg.Webhook.SubmitTimeout,
+		})
+		if err != nil {
+			logger.Error("failed to initialize webhook server", "error", err)
+			os.Exit(1)
+		}
+
+		go func() {
+			if serveErr := webhookSrv.Serve(cfg.Webhook.Port); serveErr != nil {
+				logger.Error("webhook server error", "error", serveErr)
+				os.Exit(1)
+			}
+		}()
+	}
+
 	logger.Info("nexus-ops server ready",
 		"grpc", fmt.Sprintf(":%d", cfg.Server.GRPCPort),
 		"ws", fmt.Sprintf(":%d", cfg.Server.WSPort),
@@ -238,6 +266,9 @@ func main() {
 	logger.Info("shutdown signal received, draining connections...")
 	grpcSrv.GracefulStop()
 	wsGateway.Shutdown(context.Background())
+	if webhookSrv != nil {
+		_ = webhookSrv.Shutdown(context.Background())
+	}
 	if stateStore != nil {
 		stateStore.Close()
 	}

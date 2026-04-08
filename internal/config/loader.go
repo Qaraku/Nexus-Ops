@@ -28,6 +28,13 @@ var defaults = Config{
 		CollectionName: "nexus_memory",
 		EmbeddingDim:   384,
 	},
+	Webhook: WebhookConfig{
+		Enabled:       false,
+		Port:          8091,
+		Path:          "/webhooks/git/push",
+		SubmitTimeout: 10 * time.Second,
+		MaxBodyBytes:  1 << 20,
+	},
 	Tools: ToolsConfig{
 		Shell: ShellToolConfig{
 			Enabled: true,
@@ -89,6 +96,20 @@ func (c *Config) validate() error {
 	}
 	if c.Orchestrator.TaskTimeout <= 0 {
 		return fmt.Errorf("task_timeout must be > 0")
+	}
+	if c.Webhook.Enabled {
+		if c.Webhook.Port <= 0 || c.Webhook.Port > 65535 {
+			return fmt.Errorf("invalid webhook.port: %d", c.Webhook.Port)
+		}
+		if c.Webhook.Path == "" || c.Webhook.Path[0] != '/' {
+			return fmt.Errorf("invalid webhook.path: %q", c.Webhook.Path)
+		}
+		if c.Webhook.SubmitTimeout <= 0 {
+			return fmt.Errorf("webhook.submit_timeout must be > 0")
+		}
+		if c.Webhook.MaxBodyBytes <= 0 {
+			return fmt.Errorf("webhook.max_body_bytes must be > 0")
+		}
 	}
 	return nil
 }

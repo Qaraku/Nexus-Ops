@@ -17,6 +17,14 @@ memory:
   collection_name: "nexus_memory"
   embedding_dim: 384
 
+webhook:
+  enabled: false
+  port: 8091
+  path: "/webhooks/git/push"
+  secret: ""              # 建议使用环境变量 NEXUSOPS_WEBHOOK_SECRET 覆盖
+  submit_timeout: "10s"
+  max_body_bytes: 1048576
+
 tools:
   shell:
     enabled: true
