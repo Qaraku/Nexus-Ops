@@ -10,15 +10,13 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// ExecutorFunc is the function signature that the scheduler uses to execute
-// a given task. It receives a context (for cancellation/timeout), the task
-// definition, and an event channel to stream execution events.
-// It returns the final TaskResult.
+// ExecutorFunc 是调度器执行任务所使用的函数签名。
+// 它接收 context（用于取消/超时）、任务定义和事件通道，
+// 并返回最终的 TaskResult。
 type ExecutorFunc func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult
 
-// Scheduler manages concurrent task execution with a bounded goroutine pool.
-// It processes a DAG by dispatching ready tasks, respecting dependencies, and
-// collecting results via channels.
+// Scheduler 使用有界 goroutine 池管理任务并发执行。
+// 它在 DAG 上调度就绪任务、遵循依赖约束，并通过通道汇总结果。
 type Scheduler struct {
 	maxConcurrent int
 	workflowTO    time.Duration
@@ -27,8 +25,8 @@ type Scheduler struct {
 	logger        *slog.Logger
 }
 
-// NewScheduler creates a scheduler with the given concurrency limit,
-// per-workflow timeout, default per-task timeout, and executor function.
+// NewScheduler 创建调度器。
+// 参数包含并发上限、工作流超时、任务默认超时和执行函数。
 func NewScheduler(maxConcurrent int, workflowTimeout, taskTimeout time.Duration, execFn ExecutorFunc, logger *slog.Logger) *Scheduler {
 	return &Scheduler{
 		maxConcurrent: maxConcurrent,
@@ -39,29 +37,28 @@ func NewScheduler(maxConcurrent int, workflowTimeout, taskTimeout time.Duration,
 	}
 }
 
-// Run executes a full workflow DAG. It returns all task results and streams
-// execution events on the provided event channel. The event channel is
-// closed when the workflow completes.
+// Run 执行完整工作流 DAG。
+// 它返回所有任务结果，并将执行事件写入传入的事件通道；
+// 工作流结束时事件通道会被关闭。
 //
-// Concurrency model:
-//   - A semaphore (buffered channel) bounds the number of active goroutines.
-//   - Fan-out: each ready task is dispatched as an independent goroutine.
-//   - Fan-in: all goroutines write results to a single resultChan.
-//   - Context: a per-workflow timeout context cascades cancellation to all tasks.
-//   - Per-task timeout: each task is executed with its own timeout context
-//     (node override > scheduler default).
+// 并发模型：
+//   - 使用信号量（带缓冲通道）限制活跃 goroutine 数量。
+//   - Fan-out：每个就绪任务以独立 goroutine 方式下发。
+//   - Fan-in：所有 goroutine 将结果写入同一个 resultChan。
+//   - Context：工作流级超时会级联取消所有任务。
+//   - 任务超时：每个任务使用独立超时上下文（节点覆盖优先于默认值）。
 func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.ExecutionEvent) ([]types.TaskResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.workflowTO)
 	defer cancel()
 
-	sem := make(chan struct{}, s.maxConcurrent) // Semaphore for backpressure
+	sem := make(chan struct{}, s.maxConcurrent) // 信号量用于背压控制
 	resultChan := make(chan types.TaskResult, len(dag.Nodes))
 	var results []types.TaskResult
 
 	var wg sync.WaitGroup
-	var mu sync.Mutex // Guards DAG mutations (MarkDone)
+	var mu sync.Mutex // 保护 DAG 变更（MarkDone）
 
-	// dispatch launches goroutines for all currently-ready tasks.
+	// dispatch 为当前所有就绪任务启动 goroutine。
 	dispatch := func(taskIDs []string) {
 		for _, id := range taskIDs {
 			node, ok := dag.Nodes[id]
@@ -74,7 +71,7 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Execu
 			go func(t TaskDef) {
 				defer wg.Done()
 
-				// Acquire semaphore slot (backpressure).
+				// 获取信号量槽位（背压控制）。
 				select {
 				case sem <- struct{}{}:
 					defer func() { <-sem }()
@@ -106,10 +103,10 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Execu
 		}
 	}
 
-	// Seed: dispatch all initially-ready tasks (in-degree == 0).
+	// 初始下发：分派所有入度为 0 的就绪任务。
 	dispatch(dag.Ready())
 
-	// Collection loop: gather results and unblock downstream tasks.
+	// 汇聚循环：收集结果并解锁下游任务。
 	pending := len(dag.Nodes)
 	for pending > 0 {
 		select {
@@ -124,13 +121,13 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Execu
 			)
 
 			if !res.Success {
-				// On failure, cancel the entire workflow.
+				// 任一任务失败时，取消整个工作流。
 				cancel()
 				s.logger.Error("task failed, cancelling workflow",
 					"task", res.TaskID,
 					"error", res.Error,
 				)
-				// Drain remaining in-flight results.
+				// 回收仍在飞行中的结果。
 				wg.Wait()
 				for len(resultChan) > 0 {
 					results = append(results, <-resultChan)
@@ -138,7 +135,7 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Execu
 				return results, fmt.Errorf("task %q failed: %s", res.TaskID, res.Error)
 			}
 
-			// Unblock downstream tasks.
+			// 解锁下游任务。
 			mu.Lock()
 			unblocked, err := dag.MarkDone(res.TaskID)
 			mu.Unlock()
