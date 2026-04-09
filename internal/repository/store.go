@@ -10,9 +10,15 @@ type TxStore interface {
 	SaveWorkflow(ctx context.Context, workflow Workflow) error
 	// CreateWorkflow 保留为兼容别名，后续可逐步迁移到 SaveWorkflow。
 	CreateWorkflow(ctx context.Context, workflow Workflow) error
+	// TransitionWorkflowStatus 按状态机规则推进工作流状态。
+	// 实现需校验版本号，避免并发写导致状态覆盖。
 	TransitionWorkflowStatus(ctx context.Context, transition WorkflowStatusTransition) (Workflow, error)
+	// UpsertTask 创建或更新任务记录，覆盖任务执行过程中的可变字段。
 	UpsertTask(ctx context.Context, task WorkflowTask) error
+	// TransitionTaskStatus 按状态机规则推进任务状态。
+	// 实现需校验版本号，避免并发写导致状态覆盖。
 	TransitionTaskStatus(ctx context.Context, transition TaskStatusTransition) (WorkflowTask, error)
+	// AppendTaskLog 追加任务日志，按写入顺序保留历史记录。
 	AppendTaskLog(ctx context.Context, log TaskLog) error
 }
 

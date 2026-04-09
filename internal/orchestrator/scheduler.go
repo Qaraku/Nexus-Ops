@@ -81,9 +81,9 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Execu
 				case <-ctx.Done():
 					resultChan <- types.TaskResult{
 						ExecutorID: t.ID,
-						TaskID:  t.ID,
-						Success: false,
-						Error:   ctx.Err().Error(),
+						TaskID:     t.ID,
+						Success:    false,
+						Error:      ctx.Err().Error(),
 					}
 					return
 				}

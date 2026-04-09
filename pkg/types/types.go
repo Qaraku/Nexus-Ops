@@ -39,10 +39,10 @@ type ExecutionEvent struct {
 
 // TaskResult holds the final output of a task execution.
 type TaskResult struct {
-	ExecutorID string      `json:"executor_id"`
-	TaskID   string        `json:"task_id"`
-	Success  bool          `json:"success"`
-	Output   string        `json:"output"`
-	Error    string        `json:"error,omitempty"`
-	Duration time.Duration `json:"duration"`
+	ExecutorID string        `json:"executor_id"`
+	TaskID     string        `json:"task_id"`
+	Success    bool          `json:"success"`
+	Output     string        `json:"output"`
+	Error      string        `json:"error,omitempty"`
+	Duration   time.Duration `json:"duration"`
 }

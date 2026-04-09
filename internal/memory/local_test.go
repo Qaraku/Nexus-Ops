@@ -12,12 +12,12 @@ func TestLocalStore_SaveAndSearch(t *testing.T) {
 
 	ctx := context.Background()
 	rec := Record{
-		ID:        "rec-1",
-		Text:      "Task: Check disk space | Tool: shell | Result: 62% used",
-		ExecutorID:"sre-disk",
-		TaskID:    "check-disk",
-		Tool:      "shell",
-		CreatedAt: time.Now(),
+		ID:         "rec-1",
+		Text:       "Task: Check disk space | Tool: shell | Result: 62% used",
+		ExecutorID: "sre-disk",
+		TaskID:     "check-disk",
+		Tool:       "shell",
+		CreatedAt:  time.Now(),
 	}
 
 	if err := store.Save(ctx, rec); err != nil {

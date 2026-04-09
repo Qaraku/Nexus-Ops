@@ -257,10 +257,10 @@ func TestVectorStore_Integration(t *testing.T) {
 
 	// Save a record.
 	err = store.Save(ctx, Record{
-		ID:      NewUUID(),
-		Text:    "check disk space",
+		ID:         NewUUID(),
+		Text:       "check disk space",
 		ExecutorID: "sre-disk",
-		Tool:    "shell",
+		Tool:       "shell",
 	})
 	if err != nil {
 		t.Fatalf("Save: %v", err)

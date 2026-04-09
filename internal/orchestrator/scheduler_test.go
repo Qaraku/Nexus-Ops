@@ -3,8 +3,8 @@ package orchestrator
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -35,18 +35,18 @@ func mockExecutor(delay time.Duration) ExecutorFunc {
 		case <-time.After(delay):
 			return types.TaskResult{
 				ExecutorID: task.ID,
-				TaskID:   task.ID,
-				Success:  true,
-				Output:   "done: " + task.ID,
-				Duration: time.Since(start),
+				TaskID:     task.ID,
+				Success:    true,
+				Output:     "done: " + task.ID,
+				Duration:   time.Since(start),
 			}
 		case <-ctx.Done():
 			return types.TaskResult{
 				ExecutorID: task.ID,
-				TaskID:   task.ID,
-				Success:  false,
-				Error:    ctx.Err().Error(),
-				Duration: time.Since(start),
+				TaskID:     task.ID,
+				Success:    false,
+				Error:      ctx.Err().Error(),
+				Duration:   time.Since(start),
 			}
 		}
 	}

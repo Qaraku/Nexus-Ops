@@ -58,18 +58,18 @@ type EventData struct {
 // Formatter renders CLI output with ANSI colors. It can be configured
 // to disable colors for non-TTY outputs (piping, CI).
 type Formatter struct {
-	w        io.Writer
-	noColor  bool
-	taskIdx  map[string]int // Assigns a stable color index per task.
+	w       io.Writer
+	noColor bool
+	taskIdx map[string]int // Assigns a stable color index per task.
 }
 
 // NewFormatter creates a Formatter that writes to w.
 // Set noColor=true to strip all ANSI escape sequences.
 func NewFormatter(w io.Writer, noColor bool) *Formatter {
 	return &Formatter{
-		w:        w,
-		noColor:  noColor,
-		taskIdx:  make(map[string]int),
+		w:       w,
+		noColor: noColor,
+		taskIdx: make(map[string]int),
 	}
 }
 

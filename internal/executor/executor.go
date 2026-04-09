@@ -161,10 +161,10 @@ func (e *TaskExecutor) emit(events chan<- types.ExecutionEvent, step, content, t
 func (e *TaskExecutor) result(start time.Time, taskID string, success bool, output, errMsg string) types.TaskResult {
 	return types.TaskResult{
 		ExecutorID: e.id,
-		TaskID:   taskID,
-		Success:  success,
-		Output:   output,
-		Error:    errMsg,
-		Duration: time.Since(start),
+		TaskID:     taskID,
+		Success:    success,
+		Output:     output,
+		Error:      errMsg,
+		Duration:   time.Since(start),
 	}
 }
