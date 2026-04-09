@@ -12,8 +12,10 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
+// defaultTaskLogLimit 限制单次读取日志数量，避免无上限查询影响内存占用。
 const defaultTaskLogLimit = 500
 
+// errStoreClosed 表示仓储已关闭，后续读写都应快速失败。
 var errStoreClosed = errors.New("inmemory store: store already closed")
 
 // Store 是 repository.Store 的内存实现，主要用于测试与本地开发。
@@ -25,20 +27,28 @@ type Store struct {
 	tasks     map[string]map[string]repository.WorkflowTask
 	logs      map[string][]repository.TaskLog
 	nextLogID uint64
-
-	now func() time.Time
+	// revision 记录内存仓储的写入修订号。
+	// 任意成功写操作都会递增；RunInTx 提交快照前会比对该值，
+	// 若已变化则返回版本冲突，避免旧快照覆盖并发写入。
+	revision uint64
+	now      func() time.Time
 }
 
+// txStore 是一次事务执行期间使用的快照副本。
 type txStore struct {
 	workflows map[string]repository.Workflow
 	tasks     map[string]map[string]repository.WorkflowTask
 	logs      map[string][]repository.TaskLog
 	nextLogID uint64
-	now       func() time.Time
+	// baseRevision 是事务快照创建时的仓储修订号。
+	// 提交时若 Store.revision 与其不一致，说明事务期间发生了并发写入。
+	baseRevision uint64
+	now          func() time.Time
 }
 
 var _ repository.Store = (*Store)(nil)
 
+// New 创建空的内存仓储，统一使用 UTC 时间便于测试和比较。
 func New() *Store {
 	return &Store{
 		workflows: make(map[string]repository.Workflow),
@@ -75,13 +85,15 @@ func (s *Store) RunInTx(ctx context.Context, fn func(ctx context.Context, tx rep
 		return err
 	}
 
+	// 在读锁下复制快照；事务回调只修改副本，避免长时间持有写锁。
 	s.mu.RLock()
 	tx := &txStore{
-		workflows: cloneWorkflows(s.workflows),
-		tasks:     cloneTasks(s.tasks),
-		logs:      cloneLogs(s.logs),
-		nextLogID: s.nextLogID,
-		now:       s.now,
+		workflows:    cloneWorkflows(s.workflows),
+		tasks:        cloneTasks(s.tasks),
+		logs:         cloneLogs(s.logs),
+		nextLogID:    s.nextLogID,
+		baseRevision: s.revision,
+		now:          s.now,
 	}
 	s.mu.RUnlock()
 
@@ -89,15 +101,22 @@ func (s *Store) RunInTx(ctx context.Context, fn func(ctx context.Context, tx rep
 		return err
 	}
 
+	// 回调成功后一次性提交，保证外部视角下的原子性。
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return errStoreClosed
 	}
+	// 事务回调是在快照上执行的，这里在提交前做一次并发冲突检测：
+	// 若事务期间有其他写入推进了 revision，则拒绝提交旧快照。
+	if s.revision != tx.baseRevision {
+		return repository.ErrVersionConflict
+	}
 	s.workflows = tx.workflows
 	s.tasks = tx.tasks
 	s.logs = tx.logs
 	s.nextLogID = tx.nextLogID
+	s.bumpRevisionLocked()
 	return nil
 }
 
@@ -110,7 +129,11 @@ func (s *Store) SaveWorkflow(ctx context.Context, workflow repository.Workflow) 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return saveWorkflow(s.workflows, workflow, s.now)
+	if err := saveWorkflow(s.workflows, workflow, s.now); err != nil {
+		return err
+	}
+	s.bumpRevisionLocked()
+	return nil
 }
 
 func (s *Store) CreateWorkflow(ctx context.Context, workflow repository.Workflow) error {
@@ -130,6 +153,7 @@ func (s *Store) TransitionWorkflowStatus(ctx context.Context, transition reposit
 	if err != nil {
 		return repository.Workflow{}, err
 	}
+	s.bumpRevisionLocked()
 	return cloneWorkflow(updated), nil
 }
 
@@ -142,7 +166,11 @@ func (s *Store) UpsertTask(ctx context.Context, task repository.WorkflowTask) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return upsertTask(s.workflows, s.tasks, task, s.now)
+	if err := upsertTask(s.workflows, s.tasks, task, s.now); err != nil {
+		return err
+	}
+	s.bumpRevisionLocked()
+	return nil
 }
 
 func (s *Store) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
@@ -158,6 +186,7 @@ func (s *Store) TransitionTaskStatus(ctx context.Context, transition repository.
 	if err != nil {
 		return repository.WorkflowTask{}, err
 	}
+	s.bumpRevisionLocked()
 	return cloneTask(updated), nil
 }
 
@@ -170,7 +199,11 @@ func (s *Store) AppendTaskLog(ctx context.Context, log repository.TaskLog) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return appendTaskLog(s.logs, &s.nextLogID, log, s.now)
+	if err := appendTaskLog(s.workflows, s.tasks, s.logs, &s.nextLogID, log, s.now); err != nil {
+		return err
+	}
+	s.bumpRevisionLocked()
+	return nil
 }
 
 func (s *Store) GetWorkflow(ctx context.Context, workflowID string) (repository.Workflow, error) {
@@ -207,6 +240,7 @@ func (s *Store) GetWorkflowTasks(ctx context.Context, workflowID string) ([]repo
 	for _, task := range taskMap {
 		tasks = append(tasks, cloneTask(task))
 	}
+	// 保证返回顺序稳定，减少调用方对 map 遍历随机性的处理成本。
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].TaskID < tasks[j].TaskID })
 	return tasks, nil
 }
@@ -257,6 +291,7 @@ func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) 
 
 	source := s.logs[workflowID]
 	if len(source) > limit {
+		// 日志按写入顺序存储，这里返回前 limit 条记录。
 		source = source[:limit]
 	}
 	logs := make([]repository.TaskLog, len(source))
@@ -308,16 +343,18 @@ func (tx *txStore) AppendTaskLog(ctx context.Context, log repository.TaskLog) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return appendTaskLog(tx.logs, &tx.nextLogID, log, tx.now)
+	return appendTaskLog(tx.workflows, tx.tasks, tx.logs, &tx.nextLogID, log, tx.now)
 }
 
 func saveWorkflow(workflows map[string]repository.Workflow, workflow repository.Workflow, nowFn func() time.Time) error {
 	if workflow.WorkflowID == "" {
 		return errors.New("inmemory store: empty workflow id")
 	}
+	// SaveWorkflow 仅用于创建，不允许覆盖已有工作流。
 	if _, exists := workflows[workflow.WorkflowID]; exists {
 		return fmt.Errorf("inmemory store: workflow %q already exists", workflow.WorkflowID)
 	}
+	// 为未设置的字段设置默认缺省值
 	if workflow.Status == "" {
 		workflow.Status = types.WorkflowPending
 	}
@@ -347,11 +384,13 @@ func transitionWorkflowStatus(workflows map[string]repository.Workflow, transiti
 	if transition.UpdatedAt.IsZero() {
 		transition.UpdatedAt = nowFn()
 	}
+	transition.UpdatedAt = transition.UpdatedAt.UTC()
 
 	current, ok := workflows[transition.WorkflowID]
 	if !ok {
 		return repository.Workflow{}, repository.ErrWorkflowNotFound
 	}
+	// 通过 ExpectedVersion 做乐观锁，避免并发写覆盖。
 	if current.Version != transition.ExpectedVersion {
 		return repository.Workflow{}, repository.ErrVersionConflict
 	}
@@ -410,6 +449,7 @@ func upsertTask(workflows map[string]repository.Workflow, tasks map[string]map[s
 		return nil
 	}
 
+	// 更新时只覆盖可变字段，保留既有时间线信息。
 	current.Status = task.Status
 	current.CurrentStep = task.CurrentStep
 	current.Output = task.Output
@@ -441,6 +481,7 @@ func transitionTaskStatus(tasks map[string]map[string]repository.WorkflowTask, t
 	if transition.UpdatedAt.IsZero() {
 		transition.UpdatedAt = nowFn()
 	}
+	transition.UpdatedAt = transition.UpdatedAt.UTC()
 
 	taskMap, ok := tasks[transition.WorkflowID]
 	if !ok {
@@ -450,6 +491,7 @@ func transitionTaskStatus(tasks map[string]map[string]repository.WorkflowTask, t
 	if !ok {
 		return repository.WorkflowTask{}, repository.ErrTaskNotFound
 	}
+	// 通过 ExpectedVersion 做乐观锁，避免并发写覆盖。
 	if current.Version != transition.ExpectedVersion {
 		return repository.WorkflowTask{}, repository.ErrVersionConflict
 	}
@@ -475,12 +517,22 @@ func transitionTaskStatus(tasks map[string]map[string]repository.WorkflowTask, t
 	return current, nil
 }
 
-func appendTaskLog(logs map[string][]repository.TaskLog, nextID *uint64, log repository.TaskLog, nowFn func() time.Time) error {
+func appendTaskLog(workflows map[string]repository.Workflow, tasks map[string]map[string]repository.WorkflowTask, logs map[string][]repository.TaskLog, nextID *uint64, log repository.TaskLog, nowFn func() time.Time) error {
 	if log.WorkflowID == "" {
 		return errors.New("inmemory store: empty workflow id")
 	}
 	if log.TaskID == "" {
 		return errors.New("inmemory store: empty task id")
+	}
+	if _, ok := workflows[log.WorkflowID]; !ok {
+		return repository.ErrWorkflowNotFound
+	}
+	taskMap, ok := tasks[log.WorkflowID]
+	if !ok {
+		return repository.ErrTaskNotFound
+	}
+	if _, ok := taskMap[log.TaskID]; !ok {
+		return repository.ErrTaskNotFound
 	}
 	if log.OccurredAt.IsZero() {
 		log.OccurredAt = nowFn()
@@ -488,10 +540,17 @@ func appendTaskLog(logs map[string][]repository.TaskLog, nextID *uint64, log rep
 	if log.CreatedAt.IsZero() {
 		log.CreatedAt = log.OccurredAt
 	}
+	// 递增 ID，确保单实例内日志主键单调增长。
 	*nextID = *nextID + 1
 	log.ID = *nextID
 	logs[log.WorkflowID] = append(logs[log.WorkflowID], log)
 	return nil
+}
+
+// bumpRevisionLocked 标记一次成功写入。
+// 调用方必须持有 s.mu 写锁。
+func (s *Store) bumpRevisionLocked() {
+	s.revision++
 }
 
 func (s *Store) ensureOpen() error {
@@ -535,6 +594,7 @@ func cloneLogs(src map[string][]repository.TaskLog) map[string][]repository.Task
 
 func cloneWorkflow(workflow repository.Workflow) repository.Workflow {
 	cloned := workflow
+	// 深拷贝时间指针，避免调用方修改返回对象影响仓储内部状态。
 	if workflow.StartedAt != nil {
 		ts := workflow.StartedAt.UTC()
 		cloned.StartedAt = &ts
@@ -548,6 +608,7 @@ func cloneWorkflow(workflow repository.Workflow) repository.Workflow {
 
 func cloneTask(task repository.WorkflowTask) repository.WorkflowTask {
 	cloned := task
+	// 深拷贝时间指针，避免调用方修改返回对象影响仓储内部状态。
 	if task.StartedAt != nil {
 		ts := task.StartedAt.UTC()
 		cloned.StartedAt = &ts
