@@ -1,6 +1,5 @@
-// Package grpc implements the gRPC control-plane server for Nexus-Ops.
-// It exposes RPCs for workflow submission, status queries, and
-// server-streaming endpoints for workflow progress observation.
+// Package grpc 提供 Nexus-Ops 的 gRPC 控制面服务。
+// 它暴露工作流提交、状态查询与执行事件流式订阅接口。
 package grpc
 
 import (
@@ -17,23 +16,22 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// Server wraps a gRPC server and the Nexus-Ops engine.
+// Server 封装 gRPC 服务实例与业务引擎。
 type Server struct {
 	grpcServer *grpc.Server
 	engine     *engine.Engine
 	logger     *slog.Logger
 }
 
-// handler implements the generated NexusEngineServer interface.
+// handler 实现 protobuf 生成的 NexusEngineServer 接口。
 type handler struct {
 	pb.UnimplementedNexusEngineServer
 	engine *engine.Engine
 	logger *slog.Logger
 }
 
-// NewServer creates a gRPC server with the engine wired in.
-// Optional grpc.ServerOption values (e.g., interceptors) are forwarded
-// to the underlying gRPC server constructor.
+// NewServer 创建并装配 gRPC 服务。
+// 可选的 grpc.ServerOption（如拦截器）会透传到底层构造函数。
 func NewServer(eng *engine.Engine, logger *slog.Logger, opts ...grpc.ServerOption) *Server {
 	srv := grpc.NewServer(opts...)
 	h := &handler{engine: eng, logger: logger}
@@ -46,8 +44,8 @@ func NewServer(eng *engine.Engine, logger *slog.Logger, opts ...grpc.ServerOptio
 	}
 }
 
-// Serve starts the gRPC server on the given port. It blocks until the
-// server is stopped. Call GracefulStop() to shut it down cleanly.
+// Serve 在指定端口启动 gRPC 服务。
+// 该调用会阻塞，直到服务被停止；可通过 GracefulStop 优雅退出。
 func (s *Server) Serve(port int) error {
 	lis, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
 	if err != nil {
@@ -57,15 +55,15 @@ func (s *Server) Serve(port int) error {
 	return s.grpcServer.Serve(lis)
 }
 
-// GracefulStop gracefully stops the gRPC server.
+// GracefulStop 优雅停止 gRPC 服务。
 func (s *Server) GracefulStop() {
 	s.logger.Info("gRPC server shutting down")
 	s.grpcServer.GracefulStop()
 }
 
-// --- RPC Implementations ---
+// --- RPC 实现 ---
 
-// SubmitWorkflow accepts a workflow YAML definition and begins execution.
+// SubmitWorkflow 接收工作流 YAML 并触发执行。
 func (h *handler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflowRequest) (*pb.SubmitWorkflowResponse, error) {
 	if req.GetWorkflowYaml() == "" {
 		return nil, status.Error(codes.InvalidArgument, "workflow_yaml is required")
@@ -84,7 +82,7 @@ func (h *handler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflowRequ
 	}, nil
 }
 
-// GetWorkflowStatus returns the current status of a running workflow.
+// GetWorkflowStatus 返回指定工作流的最新状态快照。
 func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStatusRequest) (*pb.GetWorkflowStatusResponse, error) {
 	if req.GetWorkflowId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "workflow_id is required")
@@ -101,6 +99,8 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 			TaskId:      task.TaskID,
 			Status:      string(task.Status),
 			CurrentStep: task.CurrentStep,
+			Output:      task.Output,
+			Error:       task.Error,
 		})
 	}
 
@@ -111,8 +111,7 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 	}, nil
 }
 
-// StreamEvents opens a server-streaming connection that emits
-// real-time execution events for a given workflow.
+// StreamEvents 建立服务端流连接，持续推送指定工作流的实时执行事件。
 func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ExecutionEvent]) error {
 	if req.GetWorkflowId() == "" {
 		return status.Error(codes.InvalidArgument, "workflow_id is required")
@@ -135,6 +134,7 @@ func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerSt
 			TimestampUnix: ev.Timestamp.Unix(),
 		}
 		if err := stream.Send(pbEvent); err != nil {
+			// 客户端断开或网络异常时尽快返回，释放订阅资源。
 			h.logger.Warn("StreamEvents send error", "error", err)
 			return err
 		}

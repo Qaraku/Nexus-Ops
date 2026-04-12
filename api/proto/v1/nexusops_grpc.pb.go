@@ -28,14 +28,14 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// NexusEngine is the primary control-plane service for the Nexus-Ops engine.
+// NexusEngine 是 Nexus-Ops 的核心控制面服务。
 type NexusEngineClient interface {
-	// SubmitWorkflow accepts a workflow definition and begins execution.
+	// SubmitWorkflow 接收工作流定义并启动执行。
 	SubmitWorkflow(ctx context.Context, in *SubmitWorkflowRequest, opts ...grpc.CallOption) (*SubmitWorkflowResponse, error)
-	// GetWorkflowStatus returns the current status of a running workflow.
+	// GetWorkflowStatus 返回工作流当前状态。
 	GetWorkflowStatus(ctx context.Context, in *GetWorkflowStatusRequest, opts ...grpc.CallOption) (*GetWorkflowStatusResponse, error)
-	// StreamEvents opens a server-streaming connection that emits
-	// real-time task execution events for a given workflow.
+	// StreamEvents 打开服务端流，
+	// 持续推送指定工作流的实时执行事件。
 	StreamEvents(ctx context.Context, in *StreamEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ExecutionEvent], error)
 }
 
@@ -90,14 +90,14 @@ type NexusEngine_StreamEventsClient = grpc.ServerStreamingClient[ExecutionEvent]
 // All implementations must embed UnimplementedNexusEngineServer
 // for forward compatibility.
 //
-// NexusEngine is the primary control-plane service for the Nexus-Ops engine.
+// NexusEngine 是 Nexus-Ops 的核心控制面服务。
 type NexusEngineServer interface {
-	// SubmitWorkflow accepts a workflow definition and begins execution.
+	// SubmitWorkflow 接收工作流定义并启动执行。
 	SubmitWorkflow(context.Context, *SubmitWorkflowRequest) (*SubmitWorkflowResponse, error)
-	// GetWorkflowStatus returns the current status of a running workflow.
+	// GetWorkflowStatus 返回工作流当前状态。
 	GetWorkflowStatus(context.Context, *GetWorkflowStatusRequest) (*GetWorkflowStatusResponse, error)
-	// StreamEvents opens a server-streaming connection that emits
-	// real-time task execution events for a given workflow.
+	// StreamEvents 打开服务端流，
+	// 持续推送指定工作流的实时执行事件。
 	StreamEvents(*StreamEventsRequest, grpc.ServerStreamingServer[ExecutionEvent]) error
 	mustEmbedUnimplementedNexusEngineServer()
 }

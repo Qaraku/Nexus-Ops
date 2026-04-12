@@ -1,6 +1,6 @@
-// Package cli provides terminal formatting utilities for the nexus-cli.
-// It renders task execution events with ANSI colors, box-drawing
-// characters, and structured layout for real-time workflow observation.
+// Package cli 提供 nexus-cli 的终端格式化能力。
+// 该文件负责将任务执行事件渲染为结构化、可读性更高的终端输出，
+// 包括 ANSI 颜色、框线符号与实时流式展示样式。
 package cli
 
 import (
@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// ANSI color codes for terminal output.
+// 终端输出使用的 ANSI 颜色码。
 const (
 	Reset     = "\033[0m"
 	Bold      = "\033[1m"
@@ -31,14 +31,14 @@ const (
 	BgBlue  = "\033[44m"
 )
 
-// StepStyle maps execution step names to color and icon pairs.
+// StepStyle 定义执行步骤对应的颜色、图标与标签。
 type StepStyle struct {
 	Color string
 	Icon  string
 	Label string
 }
 
-// StepStyles defines the visual style for each execution step.
+// StepStyles 定义各执行步骤的视觉样式。
 var StepStyles = map[string]StepStyle{
 	"start":  {Color: Cyan, Icon: "▶", Label: "START"},
 	"tool":   {Color: Yellow, Icon: "🔧", Label: "TOOL"},
@@ -46,7 +46,7 @@ var StepStyles = map[string]StepStyle{
 	"error":  {Color: Red, Icon: "✗", Label: "ERROR"},
 }
 
-// EventData holds the fields needed to render an execution event.
+// EventData 表示渲染执行事件所需的数据字段。
 type EventData struct {
 	TaskID    string
 	Step      string
@@ -55,16 +55,16 @@ type EventData struct {
 	Timestamp time.Time
 }
 
-// Formatter renders CLI output with ANSI colors. It can be configured
-// to disable colors for non-TTY outputs (piping, CI).
+// Formatter 负责渲染 CLI 输出。
+// 可通过 noColor 在非 TTY 场景（如管道、CI）关闭颜色控制符。
 type Formatter struct {
 	w       io.Writer
 	noColor bool
-	taskIdx map[string]int // Assigns a stable color index per task.
+	taskIdx map[string]int // 为每个任务分配稳定的颜色索引。
 }
 
-// NewFormatter creates a Formatter that writes to w.
-// Set noColor=true to strip all ANSI escape sequences.
+// NewFormatter 创建写入到 w 的 Formatter。
+// 当 noColor=true 时，输出不包含 ANSI 转义序列。
 func NewFormatter(w io.Writer, noColor bool) *Formatter {
 	return &Formatter{
 		w:       w,
@@ -73,10 +73,10 @@ func NewFormatter(w io.Writer, noColor bool) *Formatter {
 	}
 }
 
-// taskColors are rotated to give each task a distinct color.
+// taskColors 循环分配，尽量让不同任务具备可区分颜色。
 var taskColors = []string{Blue, Cyan, Green, Yellow, Magenta, Red}
 
-// taskColor returns a stable color for the given task ID.
+// taskColor 为给定任务 ID 返回稳定颜色。
 func (f *Formatter) taskColor(taskID string) string {
 	if f.noColor {
 		return ""
@@ -89,7 +89,7 @@ func (f *Formatter) taskColor(taskID string) string {
 	return taskColors[idx]
 }
 
-// c wraps text in a color code, respecting the noColor flag.
+// c 为文本包裹颜色码，并遵循 noColor 配置。
 func (f *Formatter) c(color, text string) string {
 	if f.noColor {
 		return text
@@ -97,7 +97,7 @@ func (f *Formatter) c(color, text string) string {
 	return color + text + Reset
 }
 
-// Header prints a styled header block.
+// Header 输出带样式的标题块。
 func (f *Formatter) Header(title string) {
 	line := strings.Repeat("─", 60)
 	fmt.Fprintf(f.w, "\n%s\n  %s\n%s\n\n",
@@ -107,22 +107,22 @@ func (f *Formatter) Header(title string) {
 	)
 }
 
-// Success prints a green success message.
+// Success 输出绿色成功信息。
 func (f *Formatter) Success(msg string) {
 	fmt.Fprintf(f.w, "%s %s\n", f.c(Green+Bold, "✓"), msg)
 }
 
-// Error prints a red error message.
+// Error 输出红色错误信息。
 func (f *Formatter) Error(msg string) {
 	fmt.Fprintf(f.w, "%s %s\n", f.c(Red+Bold, "✗"), msg)
 }
 
-// Info prints a blue info message.
+// Info 输出信息型键值行。
 func (f *Formatter) Info(key, value string) {
 	fmt.Fprintf(f.w, "  %s %s\n", f.c(Dim, key+":"), f.c(White, value))
 }
 
-// StatusBadge returns a colored status string.
+// StatusBadge 返回状态徽章文本（按状态着色）。
 func (f *Formatter) StatusBadge(status string) string {
 	switch strings.ToUpper(status) {
 	case "COMPLETED":
@@ -140,7 +140,7 @@ func (f *Formatter) StatusBadge(status string) string {
 	}
 }
 
-// RenderEvent formats a single execution event for terminal display.
+// RenderEvent 将单条执行事件格式化为终端展示文本。
 func (f *Formatter) RenderEvent(ev EventData) string {
 	style, ok := StepStyles[ev.Step]
 	if !ok {
@@ -156,7 +156,7 @@ func (f *Formatter) RenderEvent(ev EventData) string {
 
 	header := fmt.Sprintf("%s  %s  %s", timestamp, task, step)
 
-	// Truncate very long content for readability.
+	// 内容过长时截断，避免刷屏影响可读性。
 	content := ev.Content
 	if len(content) > 300 {
 		content = content[:297] + "..."
@@ -165,14 +165,14 @@ func (f *Formatter) RenderEvent(ev EventData) string {
 	var sb strings.Builder
 	sb.WriteString(header + "\n")
 
-	// Indent the content under the header.
+	// 内容相对标题缩进，形成清晰层级。
 	for _, line := range strings.Split(content, "\n") {
 		if line != "" {
 			sb.WriteString(fmt.Sprintf("  %s  %s\n", f.c(Dim, "│"), line))
 		}
 	}
 
-	// Show tool call badge if present.
+	// 如存在工具调用信息，则额外展示工具徽章。
 	if ev.ToolCall != "" {
 		toolBadge := f.c(Green+Bold, "🔧 "+ev.ToolCall)
 		sb.WriteString(fmt.Sprintf("  %s  %s\n", f.c(Dim, "│"), toolBadge))
@@ -181,28 +181,28 @@ func (f *Formatter) RenderEvent(ev EventData) string {
 	return sb.String()
 }
 
-// StreamHeader prints the header for a streaming session.
+// StreamHeader 输出事件流会话头部。
 func (f *Formatter) StreamHeader(workflowID string) {
 	f.Header("Streaming Events — " + workflowID)
 	fmt.Fprintf(f.w, "  %s\n\n",
 		f.c(Dim, "Press Ctrl+C to stop streaming"))
 }
 
-// StreamFooter prints the footer when streaming ends.
+// StreamFooter 输出事件流结束时的尾部信息。
 func (f *Formatter) StreamFooter(eventCount int) {
 	fmt.Fprintf(f.w, "\n%s\n",
 		f.c(Dim, strings.Repeat("─", 62)))
 	f.Success(fmt.Sprintf("Stream complete — %d events received", eventCount))
 }
 
-// WorkflowSubmitted prints the result of a successful submit.
+// WorkflowSubmitted 输出工作流提交成功结果。
 func (f *Formatter) WorkflowSubmitted(id, status string) {
 	f.Header("Workflow Submitted")
 	f.Info("ID", id)
 	f.Info("Status", f.StatusBadge(status))
 }
 
-// WorkflowStatus prints the full status of a workflow.
+// WorkflowStatus 输出工作流当前状态及任务明细。
 func (f *Formatter) WorkflowStatus(id, status string, tasks []TaskEntry) {
 	f.Header("Workflow Status")
 	f.Info("ID", id)
@@ -221,14 +221,42 @@ func (f *Formatter) WorkflowStatus(id, status string, tasks []TaskEntry) {
 				fmt.Fprintf(f.w, "  %s", f.c(Dim, "("+a.CurrentStep+")"))
 			}
 			fmt.Fprintln(f.w)
+
+			if a.Error != "" {
+				fmt.Fprintf(f.w, "      %s %s\n",
+					f.c(Dim, "│ error:"),
+					f.c(Red, summarizeText(a.Error, 220)),
+				)
+			}
+
+			if a.Output != "" {
+				fmt.Fprintf(f.w, "      %s %s\n",
+					f.c(Dim, "│ output:"),
+					f.c(Dim, summarizeText(a.Output, 220)),
+				)
+			}
 		}
 	}
 	fmt.Fprintln(f.w)
 }
 
-// TaskEntry holds per-task status for display.
+func summarizeText(s string, max int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	s = strings.ReplaceAll(s, "\n", " ")
+	if max <= 3 || len(s) <= max {
+		return s
+	}
+	return s[:max-3] + "..."
+}
+
+// TaskEntry 表示用于展示的任务状态项。
 type TaskEntry struct {
 	TaskID      string
 	Status      string
 	CurrentStep string
+	Output      string
+	Error       string
 }

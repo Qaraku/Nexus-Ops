@@ -4,21 +4,21 @@ package nexusops.v1;
 
 option go_package = "github.com/nexus-ops/nexus-ops/api/proto/v1";
 
-// NexusEngine is the primary control-plane service for the Nexus-Ops engine.
+// NexusEngine 是 Nexus-Ops 的核心控制面服务。
 service NexusEngine {
-  // SubmitWorkflow accepts a workflow definition and begins execution.
+  // SubmitWorkflow 接收工作流定义并启动执行。
   rpc SubmitWorkflow(SubmitWorkflowRequest) returns (SubmitWorkflowResponse);
 
-  // GetWorkflowStatus returns the current status of a running workflow.
+  // GetWorkflowStatus 返回工作流当前状态。
   rpc GetWorkflowStatus(GetWorkflowStatusRequest) returns (GetWorkflowStatusResponse);
 
-  // StreamEvents opens a server-streaming connection that emits
-  // real-time task execution events for a given workflow.
+  // StreamEvents 打开服务端流，
+  // 持续推送指定工作流的实时执行事件。
   rpc StreamEvents(StreamEventsRequest) returns (stream ExecutionEvent);
 }
 
 message SubmitWorkflowRequest {
-  string workflow_yaml = 1; // Raw YAML workflow definition
+  string workflow_yaml = 1; // 原始 YAML 工作流定义
 }
 
 message SubmitWorkflowResponse {
@@ -40,6 +40,8 @@ message TaskStatusEntry {
   string task_id = 1;
   string status = 2;
   string current_step = 3;
+  string output = 4;
+  string error = 5;
 }
 
 message StreamEventsRequest {
@@ -51,5 +53,5 @@ message ExecutionEvent {
   string step = 2;
   string content = 3;
   string tool_call = 4;
-  int64 timestamp_unix = 5;
+  int64 timestamp_unix = 5; // Unix 秒级时间戳
 }
