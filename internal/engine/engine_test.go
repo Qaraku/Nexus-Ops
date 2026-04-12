@@ -30,6 +30,22 @@ func (t stubTool) Execute(_ context.Context, input json.RawMessage) (json.RawMes
 	return input, nil
 }
 
+type slowStubTool struct {
+	name  string
+	delay time.Duration
+}
+
+func (t slowStubTool) Name() string        { return t.name }
+func (t slowStubTool) Description() string { return "slow stub tool" }
+func (t slowStubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+	select {
+	case <-time.After(t.delay):
+		return input, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
 const testWorkflow = `
 name: test-workflow
 tasks:
@@ -84,7 +100,8 @@ func TestEngine_SubmitAndComplete(t *testing.T) {
 
 func TestEngine_Subscribe(t *testing.T) {
 	reg := tools.NewRegistry()
-	reg.Register(stubTool{name: "shell"})
+	// 使用慢速工具避免“提交后立刻完成”导致的订阅时序竞争。
+	reg.Register(slowStubTool{name: "shell", delay: 20 * time.Millisecond})
 	logger := slog.Default()
 	eng := New(testCfg, reg, logger)
 
