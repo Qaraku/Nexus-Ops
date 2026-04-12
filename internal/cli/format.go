@@ -203,7 +203,8 @@ func (f *Formatter) WorkflowSubmitted(id, status string) {
 }
 
 // WorkflowStatus 输出工作流当前状态及任务明细。
-func (f *Formatter) WorkflowStatus(id, status string, tasks []TaskEntry) {
+// rawOutput=true 时，任务 output/error 以完整原文模式展示，不做截断。
+func (f *Formatter) WorkflowStatus(id, status string, tasks []TaskEntry, rawOutput bool) {
 	f.Header("Workflow Status")
 	f.Info("ID", id)
 	f.Info("Status", f.StatusBadge(status))
@@ -223,21 +224,34 @@ func (f *Formatter) WorkflowStatus(id, status string, tasks []TaskEntry) {
 			fmt.Fprintln(f.w)
 
 			if a.Error != "" {
-				fmt.Fprintf(f.w, "      %s %s\n",
-					f.c(Dim, "│ error:"),
-					f.c(Red, summarizeText(a.Error, 220)),
-				)
+				f.renderTaskField("error", a.Error, Red, rawOutput)
 			}
 
 			if a.Output != "" {
-				fmt.Fprintf(f.w, "      %s %s\n",
-					f.c(Dim, "│ output:"),
-					f.c(Dim, summarizeText(a.Output, 220)),
-				)
+				f.renderTaskField("output", a.Output, Dim, rawOutput)
 			}
 		}
 	}
 	fmt.Fprintln(f.w)
+}
+
+func (f *Formatter) renderTaskField(label, value, color string, raw bool) {
+	if !raw {
+		fmt.Fprintf(f.w, "      %s %s\n",
+			f.c(Dim, "│ "+label+":"),
+			f.c(color, summarizeText(value, 220)),
+		)
+		return
+	}
+
+	trimmed := strings.TrimSuffix(value, "\n")
+	fmt.Fprintf(f.w, "      %s\n", f.c(Dim, "│ "+label+" (raw):"))
+	for _, line := range strings.Split(trimmed, "\n") {
+		fmt.Fprintf(f.w, "      %s %s\n",
+			f.c(Dim, "│"),
+			f.c(color, line),
+		)
+	}
 }
 
 func summarizeText(s string, max int) string {

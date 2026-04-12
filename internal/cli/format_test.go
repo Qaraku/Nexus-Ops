@@ -179,13 +179,60 @@ func TestFormat_WorkflowStatus(t *testing.T) {
 		{TaskID: "task-1", Status: "RUNNING", CurrentStep: "tool"},
 		{TaskID: "task-2", Status: "COMPLETED"},
 	}
-	f.WorkflowStatus("wf-456", "RUNNING", tasks)
+	f.WorkflowStatus("wf-456", "RUNNING", tasks, false)
 	out := buf.String()
 	if !strings.Contains(out, "wf-456") {
 		t.Error("missing workflow ID")
 	}
 	if !strings.Contains(out, "task-1") || !strings.Contains(out, "task-2") {
 		t.Error("missing task entries")
+	}
+}
+
+func TestFormat_WorkflowStatus_RawOutput(t *testing.T) {
+	var buf bytes.Buffer
+	f := NewFormatter(&buf, true)
+	tasks := []TaskEntry{
+		{
+			TaskID:      "task-raw",
+			Status:      "COMPLETED",
+			CurrentStep: "finish",
+			Output:      "line1\nline2\n",
+			Error:       "err-line1\nerr-line2\n",
+		},
+	}
+
+	f.WorkflowStatus("wf-raw", "COMPLETED", tasks, true)
+	out := buf.String()
+
+	if !strings.Contains(out, "output (raw):") {
+		t.Error("raw output label not found")
+	}
+	if !strings.Contains(out, "error (raw):") {
+		t.Error("raw error label not found")
+	}
+	if !strings.Contains(out, "line1") || !strings.Contains(out, "line2") {
+		t.Error("raw output lines not found")
+	}
+	if !strings.Contains(out, "err-line1") || !strings.Contains(out, "err-line2") {
+		t.Error("raw error lines not found")
+	}
+}
+
+func TestFormat_WorkflowStatus_SummaryOutputTruncates(t *testing.T) {
+	var buf bytes.Buffer
+	f := NewFormatter(&buf, true)
+	longOutput := strings.Repeat("x", 300)
+	tasks := []TaskEntry{{TaskID: "task-long", Status: "COMPLETED", Output: longOutput}}
+
+	f.WorkflowStatus("wf-long", "COMPLETED", tasks, false)
+	out := buf.String()
+
+	if !strings.Contains(out, "output:") {
+		t.Error("summary output label not found")
+	}
+	if !strings.Contains(out, "...") {
+		t.Error("expected summary mode to truncate long output")
 	}
 }
 

@@ -103,7 +103,9 @@ func submitCmd() *cobra.Command {
 
 // statusCmd 实现 workflow status 命令。
 func statusCmd() *cobra.Command {
-	return &cobra.Command{
+	var rawOutput bool
+
+	cmd := &cobra.Command{
 		Use:   "status <workflow-id>",
 		Short: "Query the current state of a workflow",
 		Args:  cobra.ExactArgs(1),
@@ -123,10 +125,13 @@ func statusCmd() *cobra.Command {
 				return err
 			}
 
-			f.WorkflowStatus(result.WorkflowID, result.Status, result.Tasks)
+			f.WorkflowStatus(result.WorkflowID, result.Status, result.Tasks, rawOutput)
 			return nil
 		},
 	}
+
+	cmd.Flags().BoolVar(&rawOutput, "raw", false, "Show full task output/error without truncation")
+	return cmd
 }
 
 // streamCmd 实现 workflow stream 命令。
