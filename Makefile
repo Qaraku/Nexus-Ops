@@ -1,5 +1,5 @@
-.PHONY: build run test test-integration bench lint clean proto \
-       docker-build docker-up docker-down docker-logs
+.PHONY: build run test test-integration bench lint lint-install clean proto \
+	docker-build docker-up docker-down docker-logs
 
 # Binary output directory
 BIN_DIR := bin
@@ -44,7 +44,17 @@ test-cover:
 
 ## lint: Run golangci-lint
 lint:
-	golangci-lint run ./...
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run ./...; \
+	else \
+		echo "golangci-lint not found"; \
+		echo "Install it with: make lint-install"; \
+		exit 127; \
+	fi
+
+## lint-install: Install golangci-lint to GOPATH/bin
+lint-install:
+	$(GO) install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.61.0
 
 ## vet: Run go vet on all packages
 vet:
