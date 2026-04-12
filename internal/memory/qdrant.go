@@ -10,18 +10,16 @@ import (
 	"time"
 )
 
-// QdrantClient is a lightweight REST client for the Qdrant vector database.
-// It communicates via Qdrant's HTTP API (default port 6333) and handles
-// collection management, point upserts, and similarity search.
+// QdrantClient 是面向 Qdrant 向量数据库的轻量 REST 客户端。
+// 它通过 HTTP API（默认端口 6333）完成集合管理、点位 upsert 与相似度检索。
 type QdrantClient struct {
 	baseURL    string
 	collection string
 	httpClient *http.Client
 }
 
-// NewQdrantClient creates a client targeting the given Qdrant REST address
-// (host:port) and collection name. The address should NOT include a scheme;
-// "http://" is prepended automatically.
+// NewQdrantClient 创建客户端，目标为给定 Qdrant REST 地址（host:port）与集合名。
+// addr 不应包含协议头；函数会自动补上 "http://"。
 func NewQdrantClient(addr, collection string) *QdrantClient {
 	return &QdrantClient{
 		baseURL:    fmt.Sprintf("http://%s", addr),
@@ -30,24 +28,22 @@ func NewQdrantClient(addr, collection string) *QdrantClient {
 	}
 }
 
-// SetHTTPClient replaces the default HTTP client. Useful for testing
-// with httptest servers.
+// SetHTTPClient 替换默认 HTTP 客户端，常用于 httptest 场景。
 func (c *QdrantClient) SetHTTPClient(client *http.Client) {
 	c.httpClient = client
 }
 
-// SetBaseURL overrides the base URL. Useful for testing with httptest.
+// SetBaseURL 覆盖基础地址，常用于测试环境。
 func (c *QdrantClient) SetBaseURL(url string) {
 	c.baseURL = url
 }
 
-// EnsureCollection creates the vector collection if it doesn't already
-// exist. Uses Qdrant's PUT /collections/{name} endpoint with Cosine
-// distance metric.
+// EnsureCollection 确保目标向量集合存在。
+// 若集合不存在则调用 Qdrant PUT /collections/{name} 创建，距离度量使用 Cosine。
 func (c *QdrantClient) EnsureCollection(ctx context.Context, dim int) error {
 	url := fmt.Sprintf("%s/collections/%s", c.baseURL, c.collection)
 
-	// Check if collection already exists.
+	// 先探测集合是否已存在。
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return fmt.Errorf("qdrant: build request: %w", err)
@@ -59,10 +55,11 @@ func (c *QdrantClient) EnsureCollection(ctx context.Context, dim int) error {
 	resp.Body.Close()
 
 	if resp.StatusCode == http.StatusOK {
-		return nil // Collection exists.
+		return nil // 集合已存在。
 	}
 
-	// Create the collection.
+	// 约定：除 200 外都按“需要创建”处理，兼容首次启动时的 404 场景。
+	// 创建集合。
 	body := map[string]interface{}{
 		"vectors": map[string]interface{}{
 			"size":     dim,
@@ -91,8 +88,8 @@ func (c *QdrantClient) EnsureCollection(ctx context.Context, dim int) error {
 	return nil
 }
 
-// Upsert inserts or updates a single point in the collection.
-// The id must be a valid UUID string for Qdrant.
+// Upsert 向集合写入或更新单个点位。
+// id 应为 Qdrant 可接受的 UUID 字符串。
 func (c *QdrantClient) Upsert(ctx context.Context, id string, vector []float32, payload map[string]interface{}) error {
 	url := fmt.Sprintf("%s/collections/%s/points", c.baseURL, c.collection)
 	body := map[string]interface{}{
@@ -126,14 +123,14 @@ func (c *QdrantClient) Upsert(ctx context.Context, id string, vector []float32, 
 	return nil
 }
 
-// SearchResult holds a single search hit from Qdrant.
+// SearchResult 表示一条来自 Qdrant 的检索命中。
 type SearchResult struct {
 	ID      string
 	Score   float32
 	Payload map[string]interface{}
 }
 
-// qdrantSearchResponse matches the JSON shape of Qdrant's /points/search response.
+// qdrantSearchResponse 对应 Qdrant /points/search 的响应 JSON 结构。
 type qdrantSearchResponse struct {
 	Result []struct {
 		ID      interface{}            `json:"id"`
@@ -142,8 +139,8 @@ type qdrantSearchResponse struct {
 	} `json:"result"`
 }
 
-// Search finds the nearest vectors to the query vector. Results are
-// filtered by the given score threshold and limited to limit entries.
+// Search 根据查询向量检索最近邻结果。
+// 返回值会按 score_threshold 过滤，并限制为最多 limit 条。
 func (c *QdrantClient) Search(ctx context.Context, vector []float32, limit int, threshold float32) ([]SearchResult, error) {
 	url := fmt.Sprintf("%s/collections/%s/points/search", c.baseURL, c.collection)
 	body := map[string]interface{}{
@@ -178,6 +175,7 @@ func (c *QdrantClient) Search(ctx context.Context, vector []float32, limit int, 
 
 	results := make([]SearchResult, len(sr.Result))
 	for i, r := range sr.Result {
+		// 统一将 Qdrant 返回的任意 ID 类型转为字符串，简化上层处理。
 		results[i] = SearchResult{
 			ID:      fmt.Sprint(r.ID),
 			Score:   r.Score,

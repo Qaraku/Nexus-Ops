@@ -1,8 +1,7 @@
-// Package executor implements deterministic task execution.
+// Package executor 提供确定性的任务执行能力。
 //
-// The executor does not perform any heuristic selection. It routes tasks by
-// explicit type and forwards the structured payload to the corresponding
-// registered tool.
+// 执行器不会做启发式选择，而是根据明确的任务类型进行路由，
+// 并将结构化的任务负载转发给已注册的对应工具。
 package executor
 
 import (
@@ -19,16 +18,16 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// Executor is the minimal interface required by the scheduler/engine.
-// It enables easy mocking and swapping implementations.
+// Executor 是调度器和引擎依赖的最小执行接口。
+// 该接口便于在测试中做 Mock，也便于后续替换具体实现。
 type Executor interface {
 	Execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult
 }
 
-// TaskExecutor executes a single task deterministically.
+// TaskExecutor 负责以确定性方式执行单个任务。
 //
-// It maps task.Type -> tool implementation (via registry) and forwards
-// the task payload as tool JSON input.
+// 它通过注册表将 task.Type 映射到具体工具实现，
+// 并把任务负载序列化为工具所需的 JSON 输入。
 type TaskExecutor struct {
 	id       string
 	registry *tools.Registry
@@ -38,8 +37,8 @@ type TaskExecutor struct {
 	onCircuitReject func(taskID string, taskType orchestrator.TaskType)
 }
 
-// New creates a TaskExecutor bound to a specific executor ID.
-// In this codebase we typically set id == task.ID for simpler tracing.
+// New 创建并返回一个绑定指定执行器 ID 的 TaskExecutor。
+// 在本项目中通常将 id 设置为 task.ID，以便日志与链路追踪更直观。
 func New(id string, registry *tools.Registry, logger *slog.Logger) *TaskExecutor {
 	if logger == nil {
 		logger = slog.Default()
@@ -51,19 +50,18 @@ func New(id string, registry *tools.Registry, logger *slog.Logger) *TaskExecutor
 	}
 }
 
-// SetCircuitBreaker attaches a circuit breaker. If nil, breaker is disabled.
+// SetCircuitBreaker 为执行器挂载熔断器；传入 nil 表示关闭熔断保护。
 func (e *TaskExecutor) SetCircuitBreaker(cb *circuitbreaker.Breaker) {
 	e.breaker = cb
 }
 
-// OnCircuitReject sets a callback invoked when execution is rejected because
-// the circuit breaker is open.
+// OnCircuitReject 设置回调：当熔断器处于打开状态导致请求被拒绝时触发。
 func (e *TaskExecutor) OnCircuitReject(fn func(taskID string, taskType orchestrator.TaskType)) {
 	e.onCircuitReject = fn
 }
 
-// Execute runs a single task.
-// The caller is responsible for injecting task-level timeouts via ctx.
+// Execute 执行一个任务。
+// 调用方应通过 ctx 注入任务级超时与取消信号。
 func (e *TaskExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
 	start := time.Now()
 
@@ -154,7 +152,7 @@ func (e *TaskExecutor) emit(events chan<- types.ExecutionEvent, step, content, t
 	select {
 	case events <- ev:
 	default:
-		// Drop if slow consumer; prefer liveness.
+		// 事件消费者过慢时丢弃事件，避免阻塞主执行流程，优先保证系统活性。
 	}
 }
 

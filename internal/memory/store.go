@@ -7,17 +7,17 @@ import (
 	"time"
 )
 
-// VectorStore implements Store backed by a Qdrant vector database.
-// It combines an Embedder (text → vector) with a QdrantClient
-// (vector → storage/search) to provide semantic search over stored records.
+// VectorStore 是基于 Qdrant 的 Store 实现。
+// 它将 Embedder（文本 -> 向量）与 QdrantClient（向量 -> 存储/检索）组合起来，
+// 提供对历史记录的语义检索能力。
 type VectorStore struct {
 	embedder Embedder
 	client   *QdrantClient
 	logger   *slog.Logger
 }
 
-// NewVectorStore creates a VectorStore and ensures the Qdrant collection
-// exists. Returns an error if the Qdrant instance is unreachable.
+// NewVectorStore 创建 VectorStore，并确保目标 Qdrant 集合已就绪。
+// 若 Qdrant 不可达或集合初始化失败，会直接返回错误。
 func NewVectorStore(embedder Embedder, client *QdrantClient, logger *slog.Logger) (*VectorStore, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -38,7 +38,7 @@ func NewVectorStore(embedder Embedder, client *QdrantClient, logger *slog.Logger
 	}, nil
 }
 
-// Save embeds the record's text and persists it to Qdrant with metadata.
+// Save 对记录文本做向量化，并连同元数据一起写入 Qdrant。
 func (s *VectorStore) Save(ctx context.Context, rec Record) error {
 	vec := s.embedder.Embed(rec.Text)
 
@@ -59,8 +59,8 @@ func (s *VectorStore) Save(ctx context.Context, rec Record) error {
 	return nil
 }
 
-// Search embeds the query text and finds similar records in Qdrant.
-// Returns up to limit results with similarity score ≥ 0.3.
+// Search 对查询文本做向量化，并在 Qdrant 中检索相似记录。
+// 返回最多 limit 条结果，默认阈值为相似度 >= 0.3。
 func (s *VectorStore) Search(ctx context.Context, text string, limit int) ([]Record, error) {
 	vec := s.embedder.Embed(text)
 
@@ -80,6 +80,7 @@ func (s *VectorStore) Search(ctx context.Context, text string, limit int) ([]Rec
 			Tool:       payloadString(r.Payload, "tool"),
 			Score:      r.Score,
 		}
+		// created_at 解析失败时保持零值，不影响主检索流程。
 		if ts := payloadString(r.Payload, "created_at"); ts != "" {
 			if t, err := time.Parse(time.RFC3339, ts); err == nil {
 				records[i].CreatedAt = t
@@ -91,10 +92,10 @@ func (s *VectorStore) Search(ctx context.Context, text string, limit int) ([]Rec
 	return records, nil
 }
 
-// Close is a no-op for VectorStore (HTTP client has no persistent connection).
+// Close 对 VectorStore 无实际操作（HTTP 客户端无显式持久连接需要关闭）。
 func (s *VectorStore) Close() error { return nil }
 
-// payloadString safely extracts a string value from a Qdrant payload map.
+// payloadString 从 Qdrant payload 中安全提取字符串字段。
 func payloadString(m map[string]interface{}, key string) string {
 	if v, ok := m[key]; ok {
 		if s, ok := v.(string); ok {

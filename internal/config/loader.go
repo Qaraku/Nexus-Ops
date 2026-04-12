@@ -8,7 +8,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Default values applied when the YAML file omits a field.
+// defaults 定义配置默认值。
+// 当 YAML 未显式配置某字段时，将使用这里的默认设置。
 var defaults = Config{
 	Server: ServerConfig{
 		GRPCPort:   50051,
@@ -55,11 +56,10 @@ var defaults = Config{
 	},
 }
 
-// Load reads a YAML configuration file from the given path, merges it
-// with sensible defaults, and returns the resulting Config. If the file
-// cannot be read or parsed, an error is returned.
+// Load 从指定路径读取 YAML 配置，
+// 并与默认值合并后返回最终 Config。
 func Load(path string) (*Config, error) {
-	cfg := defaults // shallow copy of defaults
+	cfg := defaults // 浅拷贝默认值，未覆盖字段沿用 defaults。
 
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -77,7 +77,7 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// validate performs basic sanity checks on the loaded configuration.
+// validate 对加载后的配置做基础合法性校验。
 func (c *Config) validate() error {
 	if c.Server.GRPCPort <= 0 || c.Server.GRPCPort > 65535 {
 		return fmt.Errorf("invalid grpc_port: %d", c.Server.GRPCPort)
@@ -97,6 +97,7 @@ func (c *Config) validate() error {
 	if c.Orchestrator.TaskTimeout <= 0 {
 		return fmt.Errorf("task_timeout must be > 0")
 	}
+	// 仅在开启 Webhook 时校验其子配置。
 	if c.Webhook.Enabled {
 		if c.Webhook.Port <= 0 || c.Webhook.Port > 65535 {
 			return fmt.Errorf("invalid webhook.port: %d", c.Webhook.Port)

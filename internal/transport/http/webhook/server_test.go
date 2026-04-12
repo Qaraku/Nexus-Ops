@@ -102,6 +102,7 @@ func TestHandleGitHubPushAcceptedAndAsyncSubmit(t *testing.T) {
 
 	select {
 	case workflowYAML := <-submitter.payloads:
+		// 校验异步提交的工作流负载是否携带正确上下文。
 		assertWorkflowPayload(t, workflowYAML, "github", "nexus-ops", "main", "abc123")
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected async SubmitWorkflow call")
@@ -183,6 +184,7 @@ func TestHandleGitLabPushAccepted(t *testing.T) {
 
 	select {
 	case workflowYAML := <-submitter.payloads:
+		// GitLab 事件也应被标准化为统一 payload 结构。
 		assertWorkflowPayload(t, workflowYAML, "gitlab", "nexus-ops", "release/v1", "ff11aa")
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected async SubmitWorkflow call")

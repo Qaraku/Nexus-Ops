@@ -1,7 +1,6 @@
-// Package health provides HTTP liveness and readiness probes for
-// the Nexus-Ops server. It runs on a dedicated port so container
-// orchestrators (Docker, Kubernetes) can probe the process without
-// interfering with gRPC or WebSocket traffic.
+// Package health 提供健康检查 HTTP 端点。
+// 该服务运行在独立端口，便于容器编排系统（Docker/Kubernetes）
+// 在不干扰 gRPC 或 WebSocket 流量的前提下做探活与就绪探测。
 package health
 
 import (
@@ -14,11 +13,11 @@ import (
 	"time"
 )
 
-// ReadinessChecker is a function that returns nil if the subsystem
-// is ready to serve traffic, or an error describing the problem.
+// ReadinessChecker 表示就绪检查函数。
+// 返回 nil 表示子系统可对外服务；返回 error 表示未就绪原因。
 type ReadinessChecker func(ctx context.Context) error
 
-// Server exposes /healthz (liveness) and /readyz (readiness) over HTTP.
+// Server 对外暴露 /healthz（存活）与 /readyz（就绪）端点。
 type Server struct {
 	logger *slog.Logger
 	server *http.Server
@@ -26,8 +25,8 @@ type Server struct {
 	checks map[string]ReadinessChecker
 }
 
-// New creates a health Server. Register readiness checks with AddCheck
-// before calling Serve.
+// New 创建健康检查服务实例。
+// 建议在调用 Serve 前通过 AddCheck 注册就绪检查项。
 func New(logger *slog.Logger) *Server {
 	return &Server{
 		logger: logger,
@@ -35,16 +34,16 @@ func New(logger *slog.Logger) *Server {
 	}
 }
 
-// AddCheck registers a named readiness checker. Each checker is called
-// on every /readyz request; the endpoint returns 503 if any fails.
+// AddCheck 注册命名就绪检查器。
+// 每次 /readyz 请求都会执行全部检查，任一失败则返回 503。
 func (s *Server) AddCheck(name string, fn ReadinessChecker) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.checks[name] = fn
 }
 
-// Serve starts the health HTTP server on the given port. Blocks until
-// the server is shut down.
+// Serve 在指定端口启动健康检查 HTTP 服务。
+// 该调用会阻塞，直到服务停止。
 func (s *Server) Serve(port int) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", s.HandleLiveness)
@@ -65,7 +64,7 @@ func (s *Server) Serve(port int) error {
 	return err
 }
 
-// Shutdown gracefully stops the health server.
+// Shutdown 优雅停止健康检查服务。
 func (s *Server) Shutdown(ctx context.Context) error {
 	if s.server != nil {
 		return s.server.Shutdown(ctx)
@@ -73,19 +72,20 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-// HandleLiveness always returns 200 — if the process is alive, it's live.
+// HandleLiveness 始终返回 200：进程可响应即视为存活。
 func (s *Server) HandleLiveness(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "alive"})
 }
 
-// HandleReadiness runs all registered checks and returns 200 only if
-// every check passes. Otherwise returns 503 with details.
+// HandleReadiness 执行全部已注册检查项。
+// 当且仅当全部通过时返回 200，否则返回 503 并给出失败详情。
 func (s *Server) HandleReadiness(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 
+	// 复制检查集合，避免执行检查时长时间持有读锁。
 	s.mu.RLock()
 	checks := make(map[string]ReadinessChecker, len(s.checks))
 	for k, v := range s.checks {

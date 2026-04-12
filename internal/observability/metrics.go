@@ -1,7 +1,6 @@
-// Package observability provides application-level Prometheus metrics
-// for the Nexus-Ops engine. It implements counters and histograms using
-// pure Go (sync/atomic + mutex) and exposes them on a /metrics HTTP
-// endpoint in Prometheus text exposition format — no external dependency.
+// Package observability 提供 Nexus-Ops 的应用级 Prometheus 指标能力。
+// 该实现使用纯 Go（sync/atomic + mutex）构建 Counter 与 Histogram，
+// 并通过 /metrics 端点导出 Prometheus 文本格式指标。
 package observability
 
 import (
@@ -19,15 +18,15 @@ import (
 // Counter
 // ──────────────────────────────────────────────────────────────
 
-// Counter is a monotonically increasing counter.
+// Counter 表示单调递增计数器。
 type Counter struct {
 	name   string
 	help   string
 	mu     sync.RWMutex
-	values map[string]*atomic.Int64 // label-set key → value
+	values map[string]*atomic.Int64 // label 集键 -> 当前值
 }
 
-// NewCounter creates a new Counter metric.
+// NewCounter 创建 Counter 指标。
 func NewCounter(name, help string) *Counter {
 	return &Counter{
 		name:   name,
@@ -36,13 +35,13 @@ func NewCounter(name, help string) *Counter {
 	}
 }
 
-// Inc increments the counter by 1 for the given label values.
-// Labels must be provided as alternating key, value strings.
+// Inc 将计数器加 1。
+// labels 需按 key,value 交替传入。
 func (c *Counter) Inc(labels ...string) {
 	c.Add(1, labels...)
 }
 
-// Add adds the given delta to the counter.
+// Add 将计数器增加指定增量。
 func (c *Counter) Add(delta int64, labels ...string) {
 	key := labelsKey(labels)
 	c.mu.RLock()
@@ -54,6 +53,7 @@ func (c *Counter) Add(delta int64, labels ...string) {
 		return
 	}
 
+	// 双重检查，减少写锁竞争。
 	c.mu.Lock()
 	if v, ok = c.values[key]; ok {
 		c.mu.Unlock()
@@ -66,7 +66,7 @@ func (c *Counter) Add(delta int64, labels ...string) {
 	c.mu.Unlock()
 }
 
-// Value returns the current count for the given label set.
+// Value 返回指定 label 集当前值。
 func (c *Counter) Value(labels ...string) int64 {
 	key := labelsKey(labels)
 	c.mu.RLock()
@@ -77,7 +77,7 @@ func (c *Counter) Value(labels ...string) int64 {
 	return 0
 }
 
-// render outputs Prometheus text format lines.
+// render 输出 Prometheus 文本格式内容。
 func (c *Counter) render(sb *strings.Builder) {
 	fmt.Fprintf(sb, "# HELP %s %s\n", c.name, c.help)
 	fmt.Fprintf(sb, "# TYPE %s counter\n", c.name)
@@ -99,26 +99,26 @@ func (c *Counter) render(sb *strings.Builder) {
 // Histogram
 // ──────────────────────────────────────────────────────────────
 
-// DefaultDurationBuckets are default latency buckets in seconds.
+// DefaultDurationBuckets 是默认耗时桶（单位：秒）。
 var DefaultDurationBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
-// Histogram tracks the distribution of observed values across buckets.
+// Histogram 记录观测值在各桶中的分布。
 type Histogram struct {
 	name    string
 	help    string
 	buckets []float64
 
 	mu      sync.RWMutex
-	entries map[string]*histEntry // label-set key → entry
+	entries map[string]*histEntry // label 集键 -> 桶统计条目
 }
 
 type histEntry struct {
 	count   atomic.Int64
-	sum     atomic.Int64 // stored as float64 bits via math.Float64bits
+	sum     atomic.Int64 // 以 float64 位模式保存，便于原子更新
 	buckets []atomic.Int64
 }
 
-// NewHistogram creates a Histogram with the given buckets.
+// NewHistogram 使用给定桶创建 Histogram。
 func NewHistogram(name, help string, buckets []float64) *Histogram {
 	sorted := make([]float64, len(buckets))
 	copy(sorted, buckets)
@@ -131,7 +131,7 @@ func NewHistogram(name, help string, buckets []float64) *Histogram {
 	}
 }
 
-// Observe records a value for the given label set.
+// Observe 记录一个观测值。
 func (h *Histogram) Observe(value float64, labels ...string) {
 	key := labelsKey(labels)
 	entry := h.getOrCreate(key)
@@ -139,23 +139,23 @@ func (h *Histogram) Observe(value float64, labels ...string) {
 	entry.count.Add(1)
 	addFloat64(&entry.sum, value)
 
-	// Increment only the tightest matching bucket (non-cumulative storage).
-	// The render method computes the cumulative sums.
+	// 仅增加首个命中的桶（内部采用非累计存储）。
+	// 在 render 阶段再生成 Prometheus 需要的累计桶值。
 	for i, b := range h.buckets {
 		if value <= b {
 			entry.buckets[i].Add(1)
 			return
 		}
 	}
-	// Value exceeds all buckets; counted only in +Inf (via entry.count).
+	// 超过所有桶上界时，仅体现在 +Inf 桶（由 count 体现）。
 }
 
-// ObserveDuration is a convenience for timing operations.
+// ObserveDuration 是耗时观测便捷方法。
 func (h *Histogram) ObserveDuration(start time.Time, labels ...string) {
 	h.Observe(time.Since(start).Seconds(), labels...)
 }
 
-// Count returns the total observation count for the given label set.
+// Count 返回指定 label 集的观测总数。
 func (h *Histogram) Count(labels ...string) int64 {
 	key := labelsKey(labels)
 	h.mu.RLock()
@@ -174,6 +174,7 @@ func (h *Histogram) getOrCreate(key string) *histEntry {
 		return e
 	}
 
+	// 双重检查，减少写锁竞争。
 	h.mu.Lock()
 	if e, ok = h.entries[key]; ok {
 		h.mu.Unlock()
@@ -187,7 +188,7 @@ func (h *Histogram) getOrCreate(key string) *histEntry {
 	return e
 }
 
-// render outputs Prometheus text format lines.
+// render 输出 Prometheus 文本格式内容。
 func (h *Histogram) render(sb *strings.Builder) {
 	fmt.Fprintf(sb, "# HELP %s %s\n", h.name, h.help)
 	fmt.Fprintf(sb, "# TYPE %s histogram\n", h.name)
@@ -223,23 +224,23 @@ func (h *Histogram) render(sb *strings.Builder) {
 // Registry + HTTP handler
 // ──────────────────────────────────────────────────────────────
 
-// metric is a renderable metric.
+// metric 表示可渲染指标。
 type metric interface {
 	render(sb *strings.Builder)
 }
 
-// Registry collects metrics and renders them for /metrics.
+// Registry 负责收集指标并导出 /metrics 内容。
 type Registry struct {
 	mu      sync.RWMutex
 	metrics []metric
 }
 
-// NewRegistry creates a metric registry.
+// NewRegistry 创建指标注册表。
 func NewRegistry() *Registry {
 	return &Registry{}
 }
 
-// MustRegisterCounter creates, registers, and returns a Counter.
+// MustRegisterCounter 创建、注册并返回 Counter。
 func (r *Registry) MustRegisterCounter(name, help string) *Counter {
 	c := NewCounter(name, help)
 	r.mu.Lock()
@@ -248,7 +249,7 @@ func (r *Registry) MustRegisterCounter(name, help string) *Counter {
 	return c
 }
 
-// MustRegisterHistogram creates, registers, and returns a Histogram.
+// MustRegisterHistogram 创建、注册并返回 Histogram。
 func (r *Registry) MustRegisterHistogram(name, help string, buckets []float64) *Histogram {
 	h := NewHistogram(name, help, buckets)
 	r.mu.Lock()
@@ -257,8 +258,8 @@ func (r *Registry) MustRegisterHistogram(name, help string, buckets []float64) *
 	return h
 }
 
-// Handler returns an http.HandlerFunc that writes all registered
-// metrics in Prometheus text exposition format.
+// Handler 返回 HTTP 处理函数，
+// 以 Prometheus 文本格式输出全部已注册指标。
 func (r *Registry) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
 		var sb strings.Builder
@@ -279,8 +280,8 @@ func (r *Registry) Handler() http.HandlerFunc {
 // Helpers
 // ──────────────────────────────────────────────────────────────
 
-// labelsKey converts alternating key-value pairs to a Prometheus label string.
-// e.g., "method", "submit" → `method="submit"`
+// labelsKey 将 key,value 交替数组转换为 Prometheus 标签串。
+// 例如：method,submit -> method="submit"
 func labelsKey(labels []string) string {
 	if len(labels) == 0 || len(labels)%2 != 0 {
 		return ""
@@ -292,7 +293,7 @@ func labelsKey(labels []string) string {
 	return strings.Join(parts, ",")
 }
 
-// addFloat64 atomically adds delta to an atomic int64 storing float64 bits.
+// addFloat64 对“以位模式存储的 float64”执行原子加法。
 func addFloat64(a *atomic.Int64, delta float64) {
 	for {
 		old := a.Load()

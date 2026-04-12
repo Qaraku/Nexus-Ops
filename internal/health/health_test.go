@@ -12,12 +12,13 @@ import (
 	"time"
 )
 
-// helper: start health server on an ephemeral port and return the base URL.
+// 辅助函数：在临时端口启动健康服务并返回基础 URL。
 func startServer(t *testing.T, s *Server) string {
 	t.Helper()
 	ready := make(chan int, 1)
 
 	go func() {
+		// 在测试端口段内尝试绑定可用端口。
 		for p := 19100; p < 19200; p++ {
 			ready <- p
 			if err := s.Serve(p); err != nil {
@@ -137,19 +138,19 @@ func TestShutdown(t *testing.T) {
 	srv := New(logger)
 	base := startServer(t, srv)
 
-	// Verify it's running.
+	// 先验证服务可用。
 	resp, err := http.Get(base + "/healthz")
 	if err != nil {
 		t.Fatalf("GET /healthz before shutdown: %v", err)
 	}
 	resp.Body.Close()
 
-	// Shutdown.
+	// 再执行关闭。
 	if err := srv.Shutdown(context.Background()); err != nil {
 		t.Fatalf("Shutdown: %v", err)
 	}
 
-	// Verify it's stopped.
+	// 最后验证服务已停止。
 	time.Sleep(50 * time.Millisecond)
 	_, err = http.Get(base + "/healthz")
 	if err == nil {

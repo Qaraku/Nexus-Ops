@@ -14,7 +14,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-// mockServer implements the NexusEngineServer interface for testing.
+// mockServer 实现 NexusEngineServer 接口，用于测试。
 type mockServer struct {
 	pb.UnimplementedNexusEngineServer
 	submitResp *pb.SubmitWorkflowResponse
@@ -55,8 +55,8 @@ func (m *mockServer) StreamEvents(req *pb.StreamEventsRequest, stream grpc.Serve
 	return nil
 }
 
-// startMockServer starts a gRPC server with the mock handler and returns
-// a connected Client and cleanup function.
+// startMockServer 启动带 mock 处理器的 gRPC 服务，
+// 并返回已连接的 Client 与清理函数。
 func startMockServer(t *testing.T, mock *mockServer) (*Client, func()) {
 	t.Helper()
 
@@ -70,7 +70,7 @@ func startMockServer(t *testing.T, mock *mockServer) (*Client, func()) {
 
 	go func() {
 		if err := srv.Serve(lis); err != nil {
-			// Server stopped.
+			// 服务停止后会返回错误，测试场景下可忽略。
 		}
 	}()
 
@@ -164,7 +164,7 @@ func TestStreamEvents(t *testing.T) {
 		t.Fatalf("received %d events, want 4", len(received))
 	}
 
-	// Verify event data was properly mapped.
+	// 校验事件字段是否正确映射。
 	if received[0].TaskID != "t1" {
 		t.Errorf("event[0].TaskID = %q, want 't1'", received[0].TaskID)
 	}
@@ -174,7 +174,7 @@ func TestStreamEvents(t *testing.T) {
 }
 
 func TestStreamEvents_ContextCancel(t *testing.T) {
-	// Stream that would send many events but we cancel early.
+	// 该流会发送较多事件，这里提前取消上下文。
 	events := make([]*pb.ExecutionEvent, 100)
 	for i := range events {
 		events[i] = &pb.ExecutionEvent{
@@ -196,7 +196,7 @@ func TestStreamEvents_ContextCancel(t *testing.T) {
 			cancel()
 		}
 	})
-	// Should not fail — context cancellation is graceful.
+	// 期望无错误返回：上下文取消应被优雅处理。
 }
 
 func TestReadWorkflowFile(t *testing.T) {
@@ -235,27 +235,27 @@ func TestClientClose(t *testing.T) {
 	client, cleanup := startMockServer(t, &mockServer{})
 	defer cleanup()
 
-	// Close should not panic.
+	// Close 不应触发 panic。
 	if err := client.Close(); err != nil {
 		t.Fatalf("Close: %v", err)
 	}
 }
 
 func TestClientClose_NilConn(t *testing.T) {
-	// Client created from stub (no real connection).
+	// 基于 stub 构造的客户端（无真实连接）。
 	client := NewClientFromStub(nil)
 	if err := client.Close(); err != nil {
 		t.Fatalf("Close nil conn: %v", err)
 	}
 }
 
-// Test that Dial fails on invalid address with timeout.
+// 校验 Dial 在无效地址下会按预期失败（受超时控制）。
 func TestDial_InvalidAddress(t *testing.T) {
-	_, err := Dial("127.0.0.1:1") // Port 1 should be unreachable.
+	_, err := Dial("127.0.0.1:1") // 端口 1 在测试环境通常不可达。
 	if err == nil {
 		t.Fatal("expected error for invalid address")
 	}
 }
 
-// Verify the io.EOF import is used - compile check.
+// 确保 io.EOF 导入被使用（编译检查）。
 var _ = io.EOF

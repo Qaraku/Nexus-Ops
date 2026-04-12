@@ -1,7 +1,6 @@
-// Package ws implements the WebSocket gateway that streams execution
-// events to connected frontend clients
-// in real-time. It reads from the orchestrator's event channel and
-// broadcasts JSON-encoded events to all active WebSocket connections.
+// Package ws 提供 WebSocket 网关。
+// 它把引擎事件通道中的执行事件实时转发给前端连接，
+// 并负责连接生命周期管理与基础健康探测。
 package ws
 
 import (
@@ -21,12 +20,11 @@ import (
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
-	// Allow all origins for development. In production, tighten this.
+	// 开发环境允许任意来源；生产环境应收紧为白名单。
 	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
-// Gateway manages WebSocket connections and routes engine events to
-// connected clients.
+// Gateway 管理 WebSocket 连接，并把引擎事件路由到客户端。
 type Gateway struct {
 	engine *engine.Engine
 	logger *slog.Logger
@@ -36,7 +34,7 @@ type Gateway struct {
 	clients map[*websocket.Conn]context.CancelFunc
 }
 
-// NewGateway creates a WebSocket gateway wired to the engine.
+// NewGateway 创建并返回绑定引擎的 WebSocket 网关。
 func NewGateway(eng *engine.Engine, logger *slog.Logger) *Gateway {
 	return &Gateway{
 		engine:  eng,
@@ -45,8 +43,8 @@ func NewGateway(eng *engine.Engine, logger *slog.Logger) *Gateway {
 	}
 }
 
-// Serve starts the WebSocket HTTP server on the given port. It blocks
-// until the server is shut down.
+// Serve 在指定端口启动 WebSocket HTTP 服务。
+// 该调用会阻塞，直到服务关闭。
 func (g *Gateway) Serve(port int) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", g.handleConnect)
@@ -67,12 +65,11 @@ func (g *Gateway) Serve(port int) error {
 	return err
 }
 
-// Shutdown gracefully shuts down the HTTP server and closes all
-// active WebSocket connections.
+// Shutdown 优雅关闭 HTTP 服务并主动断开所有活跃连接。
 func (g *Gateway) Shutdown(ctx context.Context) error {
 	g.logger.Info("WebSocket gateway shutting down")
 
-	// Cancel all active client connections.
+	// 先取消上下文再关闭连接，通知后台推送协程尽快退出。
 	g.mu.Lock()
 	for conn, cancel := range g.clients {
 		cancel()
@@ -87,17 +84,17 @@ func (g *Gateway) Shutdown(ctx context.Context) error {
 	return nil
 }
 
-// handleHealth is a simple health check endpoint.
+// handleHealth 返回网关健康状态。
 func (g *Gateway) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, `{"status":"ok"}`)
 }
 
-// handleConnect upgrades an HTTP connection to a WebSocket and begins
-// streaming execution events for the requested workflow.
+// handleConnect 将 HTTP 连接升级为 WebSocket，
+// 并开始推送指定工作流的执行事件。
 //
-// Client connects to: ws://host:port/ws?workflow_id=<id>
+// 客户端连接格式：ws://host:port/ws?workflow_id=<id>
 func (g *Gateway) handleConnect(w http.ResponseWriter, r *http.Request) {
 	workflowID := r.URL.Query().Get("workflow_id")
 	if workflowID == "" {
@@ -113,7 +110,7 @@ func (g *Gateway) handleConnect(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 
-	// Track the connection.
+	// 记录连接及其取消函数，便于统一回收。
 	g.mu.Lock()
 	g.clients[conn] = cancel
 	g.mu.Unlock()
@@ -123,10 +120,11 @@ func (g *Gateway) handleConnect(w http.ResponseWriter, r *http.Request) {
 		"remote", conn.RemoteAddr(),
 	)
 
-	// Subscribe to engine events for this workflow.
+	// 订阅该工作流的事件流。
 	ch, unsub, err := g.engine.Subscribe(workflowID)
 	if err != nil {
 		g.logger.Warn("subscribe failed", "error", err)
+		// 订阅失败时主动发送关闭帧，让客户端尽快感知错误。
 		conn.WriteMessage(websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseNormalClosure, err.Error()))
 		g.removeClient(conn)
@@ -134,17 +132,16 @@ func (g *Gateway) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Stream events to the WebSocket client.
+	// 后台协程负责推送事件，当前协程保留读循环用于感知断连。
 	go g.streamToClient(ctx, conn, ch, unsub, workflowID)
 
-	// Read loop: wait for the client to close or send a close frame.
+	// 阻塞读取，直到客户端断开或发送 close 帧。
 	g.readPump(conn)
 	cancel()
 }
 
-// streamToClient reads from the event channel and writes JSON frames
-// to the WebSocket connection until the channel closes or the context
-// is cancelled.
+// streamToClient 从事件通道读取数据并写入 WebSocket。
+// 当通道关闭或上下文取消时退出。
 func (g *Gateway) streamToClient(ctx context.Context, conn *websocket.Conn, ch <-chan types.ExecutionEvent, unsub func(), workflowID string) {
 	defer unsub()
 	defer g.removeClient(conn)
@@ -154,7 +151,7 @@ func (g *Gateway) streamToClient(ctx context.Context, conn *websocket.Conn, ch <
 		select {
 		case ev, ok := <-ch:
 			if !ok {
-				// Channel closed — workflow completed.
+				// 通道关闭通常意味着工作流进入终态。
 				msg := map[string]string{
 					"type":        "workflow_complete",
 					"workflow_id": workflowID,
@@ -179,8 +176,8 @@ func (g *Gateway) streamToClient(ctx context.Context, conn *websocket.Conn, ch <
 	}
 }
 
-// readPump blocks reading from the WebSocket. It discards all messages
-// and only returns when the connection is closed.
+// readPump 持续读取客户端消息（内容丢弃），
+// 仅用于感知连接关闭并触发清理流程。
 func (g *Gateway) readPump(conn *websocket.Conn) {
 	for {
 		_, _, err := conn.ReadMessage()
@@ -190,7 +187,7 @@ func (g *Gateway) readPump(conn *websocket.Conn) {
 	}
 }
 
-// removeClient removes a WebSocket connection from the tracked set.
+// removeClient 将连接从追踪集合中移除。
 func (g *Gateway) removeClient(conn *websocket.Conn) {
 	g.mu.Lock()
 	defer g.mu.Unlock()

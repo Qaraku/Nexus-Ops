@@ -7,22 +7,19 @@ import (
 	"unicode"
 )
 
-// HashEmbedder implements Embedder using a bag-of-words approach with
-// FNV-1a hashing. Each token is hashed to a dimension index and its
-// contribution accumulated with TF-weighting (1/√N). The resulting
-// vector is L2-normalized, producing meaningful cosine similarity
-// for keyword-overlapping DevOps text without external ML dependencies.
+// HashEmbedder 使用基于词袋的 FNV-1a 哈希方案实现 Embedder。
+// 每个 token 会被哈希到某个维度索引，并按 TF 权重（1/√N）累加贡献。
+// 最终向量会进行 L2 归一化，从而在不依赖外部 ML 服务的情况下，
+// 仍能对关键词重叠明显的 DevOps 文本提供可用的余弦相似度。
 //
-// This is the "hashing trick" — a lightweight, deterministic embedding
-// method suitable for keyword-rich operational text. The interface
-// allows swapping in real embeddings (OpenAI, Cohere) for production.
+// 这就是常说的“hashing trick”：轻量、确定性强，适合关键词密集的运维文本。
+// 通过接口抽象，后续可无缝替换为生产级 embedding 服务（如 OpenAI、Cohere）。
 type HashEmbedder struct {
 	dim int
 }
 
-// NewHashEmbedder creates an embedder that produces vectors of the
-// given dimensionality. A higher dim reduces hash collisions but
-// increases storage. 384 is a good default for DevOps text.
+// NewHashEmbedder 创建指定向量维度的嵌入器。
+// 维度越大，哈希冲突越少，但存储开销越高。384 作为 DevOps 文本的默认值较均衡。
 func NewHashEmbedder(dim int) *HashEmbedder {
 	if dim <= 0 {
 		dim = 384
@@ -30,11 +27,11 @@ func NewHashEmbedder(dim int) *HashEmbedder {
 	return &HashEmbedder{dim: dim}
 }
 
-// Dim returns the vector dimensionality.
+// Dim 返回向量维度。
 func (e *HashEmbedder) Dim() int { return e.dim }
 
-// Embed converts text into a normalized float32 vector. Empty text
-// produces a zero vector. Tokens shorter than 2 characters are ignored.
+// Embed 将文本转换为归一化的 float32 向量。
+// 空文本返回全 0 向量；长度小于 2 的 token 会被过滤。
 func (e *HashEmbedder) Embed(text string) []float32 {
 	vec := make([]float32, e.dim)
 	tokens := tokenize(text)
@@ -42,16 +39,17 @@ func (e *HashEmbedder) Embed(text string) []float32 {
 		return vec
 	}
 
-	// Weight each token by 1/√N to normalize for document length.
+	// 按 1/√N 赋权，减弱文本长度差异对相似度的影响。
 	weight := float32(1.0 / math.Sqrt(float64(len(tokens))))
 	for _, tok := range tokens {
 		h := fnv.New32a()
+		// 对内存字节切片写入哈希不会返回错误，这里忽略返回值。
 		h.Write([]byte(tok))
 		idx := int(h.Sum32()) % e.dim
 		vec[idx] += weight
 	}
 
-	// L2-normalize so CosineSimilarity reduces to dot product.
+	// 做 L2 归一化后，余弦相似度可退化为点积，计算更稳定。
 	var norm float32
 	for _, v := range vec {
 		norm += v * v
@@ -66,8 +64,8 @@ func (e *HashEmbedder) Embed(text string) []float32 {
 	return vec
 }
 
-// tokenize splits text into lowercase tokens, filtering out tokens
-// shorter than 2 characters. Punctuation and whitespace are delimiters.
+// tokenize 将文本拆分为小写 token，并过滤长度小于 2 的 token。
+// 标点与空白符都视为分隔符。
 func tokenize(text string) []string {
 	lower := strings.ToLower(text)
 	words := strings.FieldsFunc(lower, func(r rune) bool {

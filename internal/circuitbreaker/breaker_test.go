@@ -61,11 +61,11 @@ func TestBreaker_HalfOpenAfterTimeout(t *testing.T) {
 
 func TestBreaker_HalfOpenSuccess_ResetsToClose(t *testing.T) {
 	cb := New(Config{MaxFailures: 1, Timeout: 50 * time.Millisecond})
-	// Trip the breaker.
+	// 先触发熔断。
 	_ = cb.Execute(func() error { return errFail })
-	// Wait for half-open.
+	// 等待进入半开状态。
 	time.Sleep(60 * time.Millisecond)
-	// Successful probe should reset to Closed.
+	// 探测成功后应恢复到 Closed。
 	err := cb.Execute(func() error { return nil })
 	if err != nil {
 		t.Fatalf("probe should succeed: %v", err)
@@ -79,7 +79,7 @@ func TestBreaker_HalfOpenFailure_ReturnsToOpen(t *testing.T) {
 	cb := New(Config{MaxFailures: 1, Timeout: 50 * time.Millisecond})
 	_ = cb.Execute(func() error { return errFail })
 	time.Sleep(60 * time.Millisecond)
-	// Failed probe should trip again.
+	// 探测失败后应再次进入 Open。
 	_ = cb.Execute(func() error { return errFail })
 	if cb.State() != Open {
 		t.Fatalf("expected Open after failed probe, got %s", cb.State())
@@ -88,11 +88,11 @@ func TestBreaker_HalfOpenFailure_ReturnsToOpen(t *testing.T) {
 
 func TestBreaker_SuccessResetsFailureCount(t *testing.T) {
 	cb := New(Config{MaxFailures: 3, Timeout: time.Second})
-	// 2 failures, then a success.
+	// 连续 2 次失败，再成功 1 次。
 	_ = cb.Execute(func() error { return errFail })
 	_ = cb.Execute(func() error { return errFail })
 	_ = cb.Execute(func() error { return nil })
-	// 2 more failures should not trip (count was reset).
+	// 再失败 2 次不应触发熔断（因为计数已被成功请求清零）。
 	_ = cb.Execute(func() error { return errFail })
 	_ = cb.Execute(func() error { return errFail })
 	if cb.State() != Closed {
@@ -109,19 +109,19 @@ func TestBreaker_OnStateChangeCallback(t *testing.T) {
 			transitions = append(transitions, struct{ from, to State }{from, to})
 		},
 	})
-	// Trip: Closed -> Open.
+	// 触发熔断：Closed -> Open。
 	_ = cb.Execute(func() error { return errFail })
 	_ = cb.Execute(func() error { return errFail })
 	if len(transitions) != 1 || transitions[0].from != Closed || transitions[0].to != Open {
 		t.Fatalf("expected [Closed->Open], got %v", transitions)
 	}
-	// Wait for Half-Open check.
+	// 等待超时后进入 HalfOpen。
 	time.Sleep(60 * time.Millisecond)
-	_ = cb.State() // triggers Open -> HalfOpen
+	_ = cb.State() // 触发 Open -> HalfOpen
 	if len(transitions) != 2 || transitions[1].from != Open || transitions[1].to != HalfOpen {
 		t.Fatalf("expected [Open->HalfOpen], got %v", transitions)
 	}
-	// Successful probe: HalfOpen -> Closed.
+	// 探测成功：HalfOpen -> Closed。
 	_ = cb.Execute(func() error { return nil })
 	if len(transitions) != 3 || transitions[2].from != HalfOpen || transitions[2].to != Closed {
 		t.Fatalf("expected [HalfOpen->Closed], got %v", transitions)
@@ -148,8 +148,8 @@ func TestBreaker_ConcurrentAccess(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
-	// The breaker should have eventually tripped due to ~67 failures.
-	// Some requests may have been rejected. Just verify no panics.
+	// 约有 67 次失败，熔断器理论上会触发；
+	// 该用例主要验证并发安全与无 panic。
 	t.Logf("rejected: %d, final state: %s", rejected.Load(), cb.State())
 }
 
@@ -171,7 +171,7 @@ func TestBreaker_StateString(t *testing.T) {
 }
 
 func TestBreaker_DefaultConfig(t *testing.T) {
-	// Zero-value config should get sensible defaults.
+	// 零值配置应自动补齐合理默认值。
 	cb := New(Config{})
 	if cb.cfg.MaxFailures != 5 {
 		t.Fatalf("expected default MaxFailures=5, got %d", cb.cfg.MaxFailures)

@@ -1,3 +1,5 @@
+// Package webhook 提供 Git Webhook 接入层。
+// 它负责验签、解析事件并把触发请求转换为工作流提交。
 package webhook
 
 import (
@@ -159,6 +161,7 @@ func (h *Handler) submitAsync(pushEvent PushEvent, workflowYAML []byte) {
 	)
 }
 
+// readRequestBody 读取并限制请求体大小，防止异常大包占满内存。
 func (h *Handler) readRequestBody(body io.ReadCloser) ([]byte, error) {
 	defer body.Close()
 	limited := io.LimitReader(body, h.maxBodyBytes+1)
@@ -175,6 +178,7 @@ func (h *Handler) readRequestBody(body io.ReadCloser) ([]byte, error) {
 	return payload, nil
 }
 
+// writeJSON 统一输出 JSON 响应。
 func (h *Handler) writeJSON(w http.ResponseWriter, statusCode int, payload map[string]any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
@@ -183,6 +187,7 @@ func (h *Handler) writeJSON(w http.ResponseWriter, statusCode int, payload map[s
 	}
 }
 
+// verifyHMACSHA256 校验 X-Hub-Signature-256 头与请求体签名是否一致。
 func verifyHMACSHA256(body, secret []byte, signatureHeader string) bool {
 	signatureHeader = strings.TrimSpace(signatureHeader)
 	if !strings.HasPrefix(signatureHeader, "sha256=") {

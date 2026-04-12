@@ -1,3 +1,4 @@
+// Package webhook 定义 Git Push 事件解析与工作流 YAML 组装逻辑。
 package webhook
 
 import (
@@ -23,6 +24,7 @@ type PushEvent struct {
 	CommitCount   int
 }
 
+// githubPushPayload 对应 GitHub Push 事件原始 JSON。
 type githubPushPayload struct {
 	Ref        string `json:"ref"`
 	After      string `json:"after"`
@@ -39,6 +41,7 @@ type githubPushPayload struct {
 	} `json:"commits"`
 }
 
+// gitlabPushPayload 对应 GitLab Push Hook 原始 JSON。
 type gitlabPushPayload struct {
 	Ref         string `json:"ref"`
 	CheckoutSHA string `json:"checkout_sha"`
@@ -81,6 +84,7 @@ func ParsePushEvent(headers http.Header, body []byte) (event PushEvent, shouldTr
 	return PushEvent{}, false, errors.New("webhook: unsupported provider headers")
 }
 
+// parseGitHubPush 解析 GitHub Push 负载并转换为统一 PushEvent。
 func parseGitHubPush(body []byte) (PushEvent, error) {
 	var payload githubPushPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -113,6 +117,7 @@ func parseGitHubPush(body []byte) (PushEvent, error) {
 	}, nil
 }
 
+// parseGitLabPush 解析 GitLab Push 负载并转换为统一 PushEvent。
 func parseGitLabPush(body []byte) (PushEvent, error) {
 	var payload gitlabPushPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
@@ -197,6 +202,7 @@ func BuildWorkflowYAML(event PushEvent) ([]byte, error) {
 	return data, nil
 }
 
+// normalizeBranch 统一分支表示，去除 refs/heads/ 前缀。
 func normalizeBranch(ref string) string {
 	ref = strings.TrimSpace(ref)
 	if ref == "" {
@@ -208,6 +214,7 @@ func normalizeBranch(ref string) string {
 	return ref
 }
 
+// firstNonEmpty 返回第一个非空字符串。
 func firstNonEmpty(values ...string) string {
 	for _, v := range values {
 		if t := strings.TrimSpace(v); t != "" {
@@ -217,6 +224,7 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// sanitizeWorkflowName 清理非法字符，生成稳定的工作流名称片段。
 func sanitizeWorkflowName(name string) string {
 	cleaned := workflowNameSanitizer.ReplaceAllString(strings.TrimSpace(name), "-")
 	cleaned = strings.Trim(cleaned, "-")

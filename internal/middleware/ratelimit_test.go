@@ -13,7 +13,7 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// rlFakeStream satisfies grpc.ServerStream for testing stream rate-limit interceptors.
+// rlFakeStream 用于测试 Stream 限流拦截器，满足 grpc.ServerStream 接口。
 type rlFakeStream struct {
 	grpc.ServerStream
 	ctx context.Context
@@ -26,7 +26,7 @@ func discardLogger() *slog.Logger {
 }
 
 func TestUnaryRateLimit_AllowedRequest(t *testing.T) {
-	lim := ratelimit.New(100, 10) // plenty of capacity
+	lim := ratelimit.New(100, 10) // 容量充足，应允许通过
 	interceptor := UnaryRateLimit(lim, discardLogger(), nil)
 
 	called := false
@@ -48,7 +48,7 @@ func TestUnaryRateLimit_AllowedRequest(t *testing.T) {
 }
 
 func TestUnaryRateLimit_RejectedRequest(t *testing.T) {
-	lim := ratelimit.New(0, 0) // zero capacity — always reject
+	lim := ratelimit.New(0, 0) // 零容量，应始终拒绝
 	interceptor := UnaryRateLimit(lim, discardLogger(), nil)
 
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
@@ -129,7 +129,7 @@ func TestStreamRateLimit_RejectedStream(t *testing.T) {
 }
 
 func TestUnaryRateLimit_BurstExhaustion(t *testing.T) {
-	// Allow a burst of 3 then reject.
+	// 先放行 3 次突发请求，再拒绝第 4 次。
 	lim := ratelimit.New(0, 3)
 	interceptor := UnaryRateLimit(lim, discardLogger(), nil)
 
@@ -146,7 +146,7 @@ func TestUnaryRateLimit_BurstExhaustion(t *testing.T) {
 		}
 	}
 
-	// 4th should be rejected.
+	// 第 4 次应被拒绝。
 	_, err := interceptor(context.Background(), nil, info, handler)
 	if err == nil {
 		t.Fatal("4th request should be rejected")

@@ -1,6 +1,5 @@
-// Package shell implements the ShellExecutor tool, which runs
-// allow-listed shell commands in a sandboxed environment with
-// timeout enforcement.
+// Package shell 实现 Shell 工具。
+// 该工具在受控环境中执行白名单命令，并强制施加超时限制。
 package shell
 
 import (
@@ -11,14 +10,16 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/nexus-ops/nexus-ops/internal/tools"
 )
 
-// Input is the JSON schema passed to the shell tool.
+// Input 是 shell 工具的 JSON 输入结构。
 type Input struct {
-	Command string `json:"command"` // Full command string, e.g. "df -h"
+	Command string `json:"command"` // 完整命令字符串，例如 "df -h"
 }
 
-// Output is the JSON result returned to the caller.
+// Output 是 shell 工具返回的 JSON 结果结构。
 type Output struct {
 	Command  string `json:"command"`
 	Stdout   string `json:"stdout"`
@@ -26,16 +27,19 @@ type Output struct {
 	ExitCode int    `json:"exit_code"`
 }
 
-// Executor runs allow-listed shell commands with timeout enforcement.
-// Commands not on the allow-list are rejected before reaching the OS.
+// Executor 负责执行白名单命令并施加超时控制。
+// 不在白名单中的命令会在触达操作系统前被拒绝。
 type Executor struct {
-	allowed map[string]struct{} // Set of permitted base command names.
-	timeout time.Duration       // Max wall-clock time per execution.
+	allowed map[string]struct{} // 允许执行的基础命令集合。
+	timeout time.Duration       // 单次执行的最大墙钟时间。
 }
 
-// New creates a ShellExecutor. allowedCmds is the list of permitted
-// base command names (e.g. "df", "free", "uptime"). timeout caps
-// per-invocation execution time.
+// 编译期接口断言：确保 Executor 实现了 tools.Tool。
+var _ tools.Tool = (*Executor)(nil)
+
+// New 创建 Executor。
+// allowedCmds 表示允许的基础命令名（如 "df"、"free"、"uptime"），
+// timeout 用于限制每次调用的最长执行时间。
 func New(allowedCmds []string, timeout time.Duration) *Executor {
 	if timeout <= 0 {
 		timeout = 30 * time.Second
@@ -47,16 +51,16 @@ func New(allowedCmds []string, timeout time.Duration) *Executor {
 	return &Executor{allowed: allowed, timeout: timeout}
 }
 
-// Name implements tools.Tool.
+// Name 返回工具名。
 func (e *Executor) Name() string { return "shell" }
 
-// Description implements tools.Tool.
+// Description 返回工具描述。
 func (e *Executor) Description() string {
 	return "Executes allow-listed shell commands in a sandboxed environment"
 }
 
-// Execute implements tools.Tool. It parses the JSON input, validates the
-// command against the allow-list, and runs it with a timeout-bounded context.
+// Execute 执行 shell 命令。
+// 处理流程：解析输入 -> 校验白名单与注入风险 -> 带超时执行 -> 返回结构化结果。
 func (e *Executor) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
 	var in Input
 	if err := json.Unmarshal(input, &in); err != nil {
@@ -67,7 +71,7 @@ func (e *Executor) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 		return nil, fmt.Errorf("shell: empty command")
 	}
 
-	// Parse the base command (first token) and validate it against the allow-list.
+	// 提取基础命令（首个 token）并进行白名单校验。
 	base, err := parseBaseCommand(in.Command)
 	if err != nil {
 		return nil, fmt.Errorf("shell: %w", err)
@@ -77,12 +81,12 @@ func (e *Executor) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 		return nil, fmt.Errorf("shell: command %q is not in the allow-list", base)
 	}
 
-	// Reject obvious shell injection attempts.
+	// 拒绝明显的 shell 注入特征。
 	if containsShellMeta(in.Command) {
 		return nil, fmt.Errorf("shell: command contains disallowed shell metacharacters")
 	}
 
-	// Build the command with a timeout context.
+	// 构建带超时的命令上下文。
 	execCtx, cancel := context.WithTimeout(ctx, e.timeout)
 	defer cancel()
 
@@ -104,9 +108,9 @@ func (e *Executor) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 
 	result, _ := json.Marshal(out)
 
-	// We still return a result even on non-zero exit codes so the caller
-	// can inspect stderr. Only report an error if the command was
-	// killed by timeout or a context cancellation.
+	// 非零退出码并不直接视为工具执行失败，
+	// 调用方可通过 exit_code 与 stderr 自行判断业务错误。
+	// 仅当超时或上下文取消导致中断时返回 error。
 	if runErr != nil && execCtx.Err() != nil {
 		return result, fmt.Errorf("shell: command timed out after %s", e.timeout)
 	}
@@ -114,20 +118,20 @@ func (e *Executor) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 	return result, nil
 }
 
-// parseBaseCommand extracts the base command name from a command string.
-// It strips any path prefix (e.g. "/usr/bin/df" → "df").
+// parseBaseCommand 从命令字符串中提取基础命令名。
+// 会剥离路径前缀（例如 "/usr/bin/df" -> "df"）。
 func parseBaseCommand(command string) (string, error) {
 	fields := strings.Fields(command)
 	if len(fields) == 0 {
 		return "", fmt.Errorf("empty command")
 	}
-	// Strip path prefix: "/usr/bin/df" → "df"
+	// 剥离路径前缀："/usr/bin/df" -> "df"
 	parts := strings.Split(fields[0], "/")
 	return parts[len(parts)-1], nil
 }
 
-// containsShellMeta returns true if the command string contains shell
-// metacharacters that could be used for injection attacks.
+// containsShellMeta 检查命令中是否包含高风险 shell 元字符。
+// 命中则视为潜在注入风险。
 func containsShellMeta(s string) bool {
 	metas := []string{";", "&&", "||", "|", "`", "$(", "${", ">", "<", "\n"}
 	for _, m := range metas {

@@ -1,7 +1,6 @@
-// Package main is the entry point for the Nexus-Ops engine server.
-// It initializes configuration, wires dependencies, and starts the
-// gRPC control plane, WebSocket streaming gateway, health probes,
-// and Prometheus metrics endpoint.
+// Package main 是 Nexus-Ops 服务端入口。
+// 它负责加载配置、组装依赖，并启动 gRPC 控制面、
+// WebSocket 网关、健康检查与 Prometheus 指标端点。
 package main
 
 import (
@@ -40,14 +39,14 @@ func main() {
 	cfgPath := flag.String("config", "configs/config.yaml", "Path to configuration file")
 	flag.Parse()
 
-	// --- 1. Load configuration ---
+	// --- 1. 加载配置 ---
 	cfg, err := config.Load(*cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
 		os.Exit(1)
 	}
 
-	// --- 2. Initialize structured logger ---
+	// --- 2. 初始化结构化日志 ---
 	var level slog.Level
 	switch cfg.Server.LogLevel {
 	case "debug":
@@ -69,7 +68,7 @@ func main() {
 		"max_tasks", cfg.Orchestrator.MaxConcurrentTasks,
 	)
 
-	// --- 3. Initialize tool registry ---
+	// --- 3. 初始化工具注册表 ---
 	registry := tools.NewRegistry()
 
 	if cfg.Tools.Shell.Enabled {
@@ -80,13 +79,14 @@ func main() {
 
 	logger.Info("tool registry initialized", "tools", registry.List())
 
-	// --- 4. Initialize memory store (optional) ---
+	// --- 4. 初始化记忆存储（可选） ---
 	var memStore memory.Store
 	if cfg.Memory.Enabled {
 		embedder := memory.NewHashEmbedder(cfg.Memory.EmbeddingDim)
 		client := memory.NewQdrantClient(cfg.Memory.QdrantAddr, cfg.Memory.CollectionName)
 		vs, err := memory.NewVectorStore(embedder, client, logger)
 		if err != nil {
+			// 向量库不可用时降级为“无记忆模式”，不影响主执行链路。
 			logger.Warn("memory store unavailable, continuing without memory persistence", "error", err)
 		} else {
 			memStore = vs
@@ -98,18 +98,18 @@ func main() {
 		}
 	}
 
-	// --- 5. Initialize observability ---
+	// --- 5. 初始化可观测性指标 ---
 	engineMetrics := observability.NewEngineMetrics()
 	logger.Info("observability metrics registered")
 
-	// --- 5a. Initialize rate limiter ---
+	// --- 5a. 初始化限流器 ---
 	rlRate := cfg.RateLimit.Rate
 	if rlRate <= 0 {
-		rlRate = 100 // default: 100 req/s
+		rlRate = 100 // 默认 100 请求/秒
 	}
 	rlBurst := cfg.RateLimit.Burst
 	if rlBurst <= 0 {
-		rlBurst = 200 // default: burst of 200
+		rlBurst = 200 // 默认突发容量 200
 	}
 	limiter := ratelimit.New(rlRate, rlBurst)
 	logger.Info("rate limiter initialized", "rate", rlRate, "burst", rlBurst)
@@ -118,7 +118,7 @@ func main() {
 		engineMetrics.RateLimited.Inc("method", method)
 	}
 
-	// --- 5b. Initialize workflow state store (MySQL preferred) ---
+	// --- 5b. 初始化工作流状态存储（生产优先 MySQL） ---
 	var stateStore repository.Store
 	mysqlDSN := os.Getenv("NEXUSOPS_MYSQL_DSN")
 	if mysqlDSN != "" {
@@ -134,10 +134,10 @@ func main() {
 		logger.Warn("NEXUSOPS_MYSQL_DSN is not set, using in-memory workflow store (development only)")
 	}
 
-	// --- 6. Initialize the engine ---
+	// --- 6. 初始化引擎 ---
 	eng := engine.NewWithStore(cfg.Orchestrator, registry, logger, stateStore, memStore)
 
-	// --- 6a. Initialize circuit breaker for tool execution ---
+	// --- 6a. 初始化工具执行熔断器 ---
 	cbMaxFail := cfg.CircuitBreaker.MaxFailures
 	if cbMaxFail <= 0 {
 		cbMaxFail = 5
@@ -165,12 +165,13 @@ func main() {
 	})
 	logger.Info("circuit breaker initialized", "max_failures", cbMaxFail, "timeout", cbTimeout)
 
-	// --- 7. Start health server (liveness + readiness + metrics) ---
+	// --- 7. 启动健康检查服务（存活、就绪、指标） ---
 	healthSrv := health.New(logger)
 
-	// Readiness check: Qdrant availability (if memory is enabled).
+	// 就绪检查：当启用记忆模块时，同时校验 Qdrant 可达性。
 	if memStore != nil {
 		healthSrv.AddCheck("qdrant", func(ctx context.Context) error {
+			// 轻量可达性探测；失败会反映在 /readyz 上。
 			_, err := http.Get(fmt.Sprintf("http://%s/readyz", cfg.Memory.QdrantAddr))
 			return err
 		})
@@ -198,7 +199,7 @@ func main() {
 		}
 	}()
 
-	// --- 8. Start gRPC server with interceptors ---
+	// --- 8. 启动 gRPC 服务并挂载拦截器链 ---
 	grpcSrv := grpctransport.NewServer(eng, logger,
 		grpc.ChainUnaryInterceptor(
 			middleware.UnaryRateLimit(limiter, logger, onReject),
@@ -216,7 +217,7 @@ func main() {
 		}
 	}()
 
-	// --- 9. Start WebSocket gateway ---
+	// --- 9. 启动 WebSocket 网关 ---
 	wsGateway := ws.NewGateway(eng, logger)
 	go func() {
 		if err := wsGateway.Serve(cfg.Server.WSPort); err != nil {
@@ -225,7 +226,7 @@ func main() {
 		}
 	}()
 
-	// --- 9a. Start Git Webhook server (optional) ---
+	// --- 9a. 启动 Git Webhook 服务（可选） ---
 	var webhookSrv *httpwebhook.Server
 	if cfg.Webhook.Enabled {
 		webhookSecret := cfg.Webhook.Secret
@@ -258,12 +259,13 @@ func main() {
 		"health", fmt.Sprintf(":%d", cfg.Server.HealthPort),
 	)
 
-	// --- 10. Block on OS signal for graceful shutdown ---
+	// --- 10. 阻塞等待系统信号并执行优雅退出 ---
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	<-ctx.Done()
 
 	logger.Info("shutdown signal received, draining connections...")
+	// 按依赖顺序回收资源，避免未完成请求被硬中断。
 	grpcSrv.GracefulStop()
 	wsGateway.Shutdown(context.Background())
 	if webhookSrv != nil {

@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// setupFakeProc creates a fake /proc directory with stat, meminfo, loadavg, cpuinfo.
+// setupFakeProc 构造测试用的伪 /proc 目录，包含 stat、meminfo、loadavg、cpuinfo。
 func setupFakeProc(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -137,7 +137,7 @@ func TestReadLoad(t *testing.T) {
 }
 
 func TestReadDisk(t *testing.T) {
-	r := New() // Uses real "/" for Statfs.
+	r := New() // 这里使用真实根分区执行 Statfs。
 
 	input, _ := json.Marshal(Input{Metric: "disk"})
 	raw, err := r.Execute(context.Background(), input)
@@ -204,7 +204,7 @@ func TestDefaultAll(t *testing.T) {
 	proc := setupFakeProc(t)
 	r := NewWithPaths(proc, "/")
 
-	// Empty metric should default to "all".
+	// 空 metric 应默认按 all 处理。
 	input, _ := json.Marshal(Input{Metric: ""})
 	raw, err := r.Execute(context.Background(), input)
 	if err != nil {

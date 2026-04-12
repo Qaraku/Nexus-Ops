@@ -50,6 +50,7 @@ func (s stubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawM
 
 func setupTestGateway(t *testing.T) (*Gateway, *engine.Engine) {
 	t.Helper()
+	// 仅注册 shell 桩工具，聚焦网关行为，不引入工具执行复杂性。
 	reg := tools.NewRegistry()
 	reg.Register(stubTool{name: "shell"})
 	logger := slog.Default()
@@ -116,7 +117,7 @@ func TestWS_StreamEvents(t *testing.T) {
 	for {
 		_, msg, err := conn.ReadMessage()
 		if err != nil {
-			break
+			break // 连接关闭或超时后结束采集。
 		}
 		var ev types.ExecutionEvent
 		if json.Unmarshal(msg, &ev) == nil && ev.TaskID != "" {
@@ -145,6 +146,6 @@ func TestWS_InvalidWorkflowID(t *testing.T) {
 	conn.SetReadDeadline(time.Now().Add(1 * time.Second))
 	_, _, err = conn.ReadMessage()
 	if err == nil {
-		t.Log("expected close or error for invalid workflow_id")
+		t.Log("预期无效 workflow_id 会导致关闭连接或返回读取错误")
 	}
 }

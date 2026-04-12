@@ -1,6 +1,5 @@
-// Package middleware provides gRPC interceptors for cross-cutting
-// concerns: request-ID propagation, structured logging enrichment,
-// and metrics instrumentation.
+// Package middleware 提供 gRPC 横切能力拦截器，
+// 包括请求 ID 传播、结构化日志增强与指标采集。
 package middleware
 
 import (
@@ -13,10 +12,10 @@ import (
 	"google.golang.org/grpc/metadata"
 )
 
-// requestIDKey is the context key for the request ID.
+// requestIDKey 是上下文中 request ID 的键类型。
 type requestIDKey struct{}
 
-// RequestID extracts the request ID from the context, if present.
+// RequestID 从上下文提取请求 ID。
 func RequestID(ctx context.Context) string {
 	if id, ok := ctx.Value(requestIDKey{}).(string); ok {
 		return id
@@ -24,15 +23,16 @@ func RequestID(ctx context.Context) string {
 	return ""
 }
 
-// generateID produces a 16-character random hex string.
+// generateID 生成 16 位十六进制随机字符串。
 func generateID() string {
 	b := make([]byte, 8)
+	// 随机源异常概率极低，测试与运行时场景下可忽略返回错误。
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
 }
 
-// extractOrGenerateID pulls a request_id from gRPC metadata, or
-// generates a new one if none is present.
+// extractOrGenerateID 优先从 gRPC metadata 读取 x-request-id，
+// 若不存在则生成新的请求 ID。
 func extractOrGenerateID(ctx context.Context) (context.Context, string) {
 	if md, ok := metadata.FromIncomingContext(ctx); ok {
 		if vals := md.Get("x-request-id"); len(vals) > 0 && vals[0] != "" {
@@ -43,8 +43,8 @@ func extractOrGenerateID(ctx context.Context) (context.Context, string) {
 	return context.WithValue(ctx, requestIDKey{}, id), id
 }
 
-// UnaryRequestID is a gRPC unary server interceptor that injects a
-// request_id into the context and enriches structured log output.
+// UnaryRequestID 是 gRPC Unary 拦截器。
+// 它负责注入 request_id 并增强日志上下文。
 func UnaryRequestID(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
@@ -59,7 +59,7 @@ func UnaryRequestID(logger *slog.Logger) grpc.UnaryServerInterceptor {
 			"method", info.FullMethod,
 		)
 
-		// Set outgoing metadata so downstream services can propagate.
+		// 写回响应头，便于下游链路继续透传 request_id。
 		_ = grpc.SetHeader(ctx, metadata.Pairs("x-request-id", id))
 
 		resp, err := handler(ctx, req)
@@ -76,8 +76,8 @@ func UnaryRequestID(logger *slog.Logger) grpc.UnaryServerInterceptor {
 	}
 }
 
-// StreamRequestID is a gRPC stream server interceptor that injects a
-// request_id into the stream's context and enriches logs.
+// StreamRequestID 是 gRPC Stream 拦截器。
+// 它向流上下文注入 request_id 并增强日志。
 func StreamRequestID(logger *slog.Logger) grpc.StreamServerInterceptor {
 	return func(
 		srv interface{},
@@ -107,13 +107,13 @@ func StreamRequestID(logger *slog.Logger) grpc.StreamServerInterceptor {
 	}
 }
 
-// wrappedStream overrides Context() to return the enriched context.
+// wrappedStream 重写 Context，返回注入 request_id 后的上下文。
 type wrappedStream struct {
 	grpc.ServerStream
 	ctx context.Context
 }
 
-// Context returns the request-ID enriched context.
+// Context 返回增强后的上下文。
 func (w *wrappedStream) Context() context.Context {
 	return w.ctx
 }

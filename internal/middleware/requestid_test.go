@@ -16,7 +16,7 @@ func TestGenerateID(t *testing.T) {
 		t.Fatalf("expected 16-char hex string, got %q (len=%d)", id, len(id))
 	}
 
-	// Ensure uniqueness across multiple calls.
+	// 多次调用应保持较高唯一性。
 	seen := make(map[string]bool)
 	for i := 0; i < 100; i++ {
 		id := generateID()
@@ -58,7 +58,7 @@ func TestRequestID_EmptyContext(t *testing.T) {
 	}
 }
 
-// mockUnaryHandler simulates a gRPC unary handler.
+// mockUnaryHandler 模拟 gRPC unary 处理函数。
 func mockUnaryHandler(ctx context.Context, req interface{}) (interface{}, error) {
 	return RequestID(ctx), nil
 }
@@ -67,7 +67,7 @@ func TestUnaryRequestID_GeneratesID(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	interceptor := UnaryRequestID(logger)
 
-	// Create context with grpc metadata for SetHeader to work.
+	// 构造带 grpc metadata 的上下文，确保 SetHeader 可执行。
 	ctx := metadata.NewIncomingContext(context.Background(), metadata.MD{})
 	ctx = grpc.NewContextWithServerTransportStream(ctx, &fakeTransportStream{})
 	info := &grpc.UnaryServerInfo{FullMethod: "/test.Service/Method"}
@@ -132,7 +132,7 @@ func TestWrappedStreamContext(t *testing.T) {
 	}
 }
 
-// --- Fakes for testing ---
+// --- 测试桩实现 ---
 
 type fakeTransportStream struct{}
 

@@ -1,6 +1,5 @@
-// Package ratelimit provides a token-bucket rate limiter for protecting
-// ingress endpoints. The implementation is lock-free on the hot path
-// and safe for concurrent use by multiple goroutines.
+// Package ratelimit 提供基于令牌桶的限流器，
+// 用于保护系统入口端点。
 package ratelimit
 
 import (
@@ -8,21 +7,20 @@ import (
 	"time"
 )
 
-// Limiter implements the token-bucket algorithm. Tokens are added at a
-// constant rate (one every 1/rate seconds) up to a maximum of burst
-// tokens. Each Allow call consumes one token; if none are available
-// the request is rejected.
+// Limiter 实现令牌桶算法。
+// 令牌按固定速率补充（每秒 rate 个），上限为 burst；
+// 每次 Allow 成功会消耗令牌，不足时拒绝请求。
 type Limiter struct {
-	rate  float64 // tokens per second
-	burst int     // max tokens
+	rate  float64 // 每秒补充 token 数
+	burst int     // 桶最大 token 数
 
 	mu     sync.Mutex
 	tokens float64
 	last   time.Time
 }
 
-// New creates a Limiter that replenishes at rate tokens/sec and
-// allows bursts of up to burst tokens. The bucket starts full.
+// New 创建 Limiter。
+// 令牌补充速率为 rate，突发上限为 burst，初始令牌桶为满。
 func New(rate float64, burst int) *Limiter {
 	return &Limiter{
 		rate:   rate,
@@ -32,14 +30,14 @@ func New(rate float64, burst int) *Limiter {
 	}
 }
 
-// Allow reports whether a single event may happen now. It consumes
-// one token on success and returns false if the bucket is empty.
+// Allow 判断当前是否允许 1 个事件通过。
+// 成功时消耗 1 个 token，桶为空时返回 false。
 func (l *Limiter) Allow() bool {
 	return l.AllowN(1)
 }
 
-// AllowN reports whether n events may happen now. It consumes n
-// tokens on success and returns false if fewer than n are available.
+// AllowN 判断当前是否允许 n 个事件通过。
+// 成功时消耗 n 个 token，若 token 不足则返回 false。
 func (l *Limiter) AllowN(n int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -48,7 +46,7 @@ func (l *Limiter) AllowN(n int) bool {
 	elapsed := now.Sub(l.last).Seconds()
 	l.last = now
 
-	// Replenish tokens based on elapsed time.
+	// 根据经过时间补充令牌。
 	l.tokens += elapsed * l.rate
 	if l.tokens > float64(l.burst) {
 		l.tokens = float64(l.burst)
@@ -61,8 +59,7 @@ func (l *Limiter) AllowN(n int) bool {
 	return true
 }
 
-// KeyLimiter maintains per-key rate limiters (e.g. per-client-IP or
-// per-method). Each key gets its own independent token bucket.
+// KeyLimiter 维护按 key 维度的独立限流器（如按客户端 IP、方法名）。
 type KeyLimiter struct {
 	rate  float64
 	burst int
@@ -71,8 +68,8 @@ type KeyLimiter struct {
 	limiters map[string]*Limiter
 }
 
-// NewKeyLimiter creates a KeyLimiter where each key gets a bucket
-// with the given rate and burst parameters.
+// NewKeyLimiter 创建 KeyLimiter。
+// 每个 key 都会分配一个独立的 rate/burst 令牌桶。
 func NewKeyLimiter(rate float64, burst int) *KeyLimiter {
 	return &KeyLimiter{
 		rate:     rate,
@@ -81,7 +78,7 @@ func NewKeyLimiter(rate float64, burst int) *KeyLimiter {
 	}
 }
 
-// Allow checks whether a single event for the given key may proceed.
+// Allow 检查指定 key 的单次事件是否允许通过。
 func (kl *KeyLimiter) Allow(key string) bool {
 	kl.mu.Lock()
 	lim, ok := kl.limiters[key]
@@ -94,7 +91,7 @@ func (kl *KeyLimiter) Allow(key string) bool {
 	return lim.Allow()
 }
 
-// Len returns the number of tracked keys.
+// Len 返回当前被追踪的 key 数量。
 func (kl *KeyLimiter) Len() int {
 	kl.mu.Lock()
 	defer kl.mu.Unlock()

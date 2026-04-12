@@ -1,9 +1,9 @@
-# Nexus-Ops Engine Configuration
+# Nexus-Ops 引擎配置
 
 server:
   grpc_port: 50051
   ws_port: 8080
-  health_port: 8086   # liveness, readiness & /metrics endpoint
+  health_port: 8086   # 存活检查、就绪检查与 /metrics 端点
   log_level: "info"   # debug | info | warn | error
 
 orchestrator:
@@ -28,7 +28,7 @@ webhook:
 tools:
   shell:
     enabled: true
-    # Only these commands are permitted by the shell executor.
+    # shell 执行器仅允许以下命令。
     allowed_commands:
       - "cat"
       - "grep"
@@ -47,9 +47,9 @@ tools:
     max_lines: 1000
 
 rate_limit:
-  rate: 100         # tokens per second
-  burst: 200        # max burst size
+  rate: 100         # 每秒补充 token 数
+  burst: 200        # 桶最大容量（突发上限）
 
 circuit_breaker:
-  max_failures: 5   # consecutive failures before tripping
-  timeout: "30s"    # cool-down before half-open probe
+  max_failures: 5   # 连续失败阈值，达到后熔断
+  timeout: "30s"    # 冷却时间，之后进入半开探测

@@ -39,7 +39,7 @@ func NewScheduler(maxConcurrent int, workflowTimeout, taskTimeout time.Duration,
 
 // Run 执行完整工作流 DAG。
 // 它返回所有任务结果，并将执行事件写入传入的事件通道；
-// 工作流结束时事件通道会被关闭。
+// 事件通道的关闭由调用方负责，本函数不会关闭该通道。
 //
 // 并发模型：
 //   - 使用信号量（带缓冲通道）限制活跃 goroutine 数量。
@@ -127,7 +127,7 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Execu
 					"task", res.TaskID,
 					"error", res.Error,
 				)
-				// 回收仍在飞行中的结果。
+				// 等待已启动任务退出后，回收 resultChan 中残留结果。
 				wg.Wait()
 				for len(resultChan) > 0 {
 					results = append(results, <-resultChan)

@@ -27,7 +27,7 @@ func TestLocalStore_SaveAndSearch(t *testing.T) {
 		t.Fatalf("Len() = %d, want 1", store.Len())
 	}
 
-	// Search with a similar query.
+	// 使用相似查询词检索。
 	results, err := store.Search(ctx, "check disk space usage", 5)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
@@ -47,19 +47,18 @@ func TestLocalStore_SearchThreshold(t *testing.T) {
 	store := NewLocalStore(NewHashEmbedder(128))
 	ctx := context.Background()
 
-	// Save a record about disk space.
+	// 写入一条关于磁盘空间的记录。
 	store.Save(ctx, Record{
 		ID:   "rec-1",
 		Text: "Task: Check disk space usage on production server",
 	})
 
-	// Search with a completely unrelated query — should get no results.
+	// 使用完全无关的查询词检索，理想情况下应无结果。
 	results, err := store.Search(ctx, "quantum physics molecular biology", 5)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
 	}
-	// Results may or may not be empty depending on hash collisions;
-	// any result should have very low score.
+	// 由于哈希冲突，结果可能非空；但若命中，分值应足够低。
 	for _, r := range results {
 		if r.Score > 0.8 {
 			t.Errorf("unrelated query should not have high-scoring results, got %f", r.Score)
@@ -71,7 +70,7 @@ func TestLocalStore_SearchLimit(t *testing.T) {
 	store := NewLocalStore(NewHashEmbedder(128))
 	ctx := context.Background()
 
-	// Save 10 records about disk.
+	// 写入 10 条与磁盘相关的记录。
 	for i := 0; i < 10; i++ {
 		store.Save(ctx, Record{
 			ID:   NewUUID(),
@@ -79,7 +78,7 @@ func TestLocalStore_SearchLimit(t *testing.T) {
 		})
 	}
 
-	// Search with limit of 3.
+	// 以 limit=3 检索。
 	results, err := store.Search(ctx, "check disk space", 3)
 	if err != nil {
 		t.Fatalf("Search: %v", err)
@@ -106,7 +105,7 @@ func TestLocalStore_SearchSortedByScore(t *testing.T) {
 	store := NewLocalStore(NewHashEmbedder(256))
 	ctx := context.Background()
 
-	// Save records with varying similarity to "check disk".
+	// 写入与 "check disk" 相似度不同的记录。
 	store.Save(ctx, Record{ID: "far", Text: "monitor network latency and bandwidth"})
 	store.Save(ctx, Record{ID: "close", Text: "check disk space usage capacity"})
 	store.Save(ctx, Record{ID: "mid", Text: "check cpu and disk system health"})
@@ -116,7 +115,7 @@ func TestLocalStore_SearchSortedByScore(t *testing.T) {
 		t.Fatalf("Search: %v", err)
 	}
 
-	// Results should be sorted by descending score.
+	// 结果应按分值降序排列。
 	for i := 1; i < len(results); i++ {
 		if results[i].Score > results[i-1].Score {
 			t.Errorf("results not sorted: score[%d]=%f > score[%d]=%f",
@@ -130,7 +129,7 @@ func TestLocalStore_ConcurrentAccess(t *testing.T) {
 	ctx := context.Background()
 
 	var wg sync.WaitGroup
-	// Concurrent writers.
+	// 并发写入。
 	for i := 0; i < 50; i++ {
 		wg.Add(1)
 		go func() {
@@ -141,7 +140,7 @@ func TestLocalStore_ConcurrentAccess(t *testing.T) {
 			})
 		}()
 	}
-	// Concurrent readers.
+	// 并发读取。
 	for i := 0; i < 50; i++ {
 		wg.Add(1)
 		go func() {

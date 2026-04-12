@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// ── Counter tests ───────────────────────────────────────────
+// ── Counter 测试 ───────────────────────────────────────────
 
 func TestCounterInc(t *testing.T) {
 	c := NewCounter("test_counter", "A test counter")
@@ -76,7 +76,7 @@ func TestCounterRender(t *testing.T) {
 	}
 }
 
-// ── Histogram tests ─────────────────────────────────────────
+// ── Histogram 测试 ─────────────────────────────────────────
 
 func TestHistogramObserve(t *testing.T) {
 	h := NewHistogram("request_duration", "Duration", []float64{0.1, 0.5, 1.0})
@@ -157,7 +157,7 @@ func TestHistogramConcurrent(t *testing.T) {
 	}
 }
 
-// ── Registry + Handler tests ────────────────────────────────
+// ── Registry + Handler 测试 ────────────────────────────────
 
 func TestRegistryHandler(t *testing.T) {
 	r := NewRegistry()
@@ -184,7 +184,7 @@ func TestRegistryHandler(t *testing.T) {
 	}
 }
 
-// ── EngineMetrics tests ─────────────────────────────────────
+// ── EngineMetrics 测试 ─────────────────────────────────────
 
 func TestNewEngineMetrics(t *testing.T) {
 	m := NewEngineMetrics()
@@ -201,7 +201,7 @@ func TestNewEngineMetrics(t *testing.T) {
 		t.Fatal("ToolInvocations is nil")
 	}
 
-	// Verify metrics render without error.
+	// 校验指标可被正常渲染输出。
 	handler := m.Registry.Handler()
 	rr := httptest.NewRecorder()
 	handler(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
@@ -217,7 +217,7 @@ func TestNewEngineMetrics(t *testing.T) {
 	}
 }
 
-// ── labelsKey tests ─────────────────────────────────────────
+// ── labelsKey 测试 ─────────────────────────────────────────
 
 func TestLabelsKey(t *testing.T) {
 	tests := []struct {

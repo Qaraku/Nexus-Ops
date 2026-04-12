@@ -1,3 +1,4 @@
+// Package webhook 提供 Webhook HTTP 服务封装与生命周期管理。
 package webhook
 
 import (

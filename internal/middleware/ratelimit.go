@@ -10,13 +10,12 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// RateLimitRejectFunc is an optional callback invoked each time a
-// request is rejected by the rate limiter. Useful for incrementing
-// a Prometheus counter.
+// RateLimitRejectFunc 是可选回调。
+// 每次请求被限流拒绝时会触发，常用于增加 Prometheus 计数。
 type RateLimitRejectFunc func(method string)
 
-// UnaryRateLimit returns a gRPC unary interceptor that rejects
-// requests when the global token bucket is exhausted.
+// UnaryRateLimit 返回 gRPC Unary 拦截器。
+// 当全局令牌桶耗尽时，直接拒绝请求。
 func UnaryRateLimit(lim *ratelimit.Limiter, logger *slog.Logger, onReject RateLimitRejectFunc) grpc.UnaryServerInterceptor {
 	return func(
 		ctx context.Context,
@@ -37,8 +36,8 @@ func UnaryRateLimit(lim *ratelimit.Limiter, logger *slog.Logger, onReject RateLi
 	}
 }
 
-// StreamRateLimit returns a gRPC stream interceptor that rejects
-// new streams when the global token bucket is exhausted.
+// StreamRateLimit 返回 gRPC Stream 拦截器。
+// 当全局令牌桶耗尽时，拒绝新建流请求。
 func StreamRateLimit(lim *ratelimit.Limiter, logger *slog.Logger, onReject RateLimitRejectFunc) grpc.StreamServerInterceptor {
 	return func(
 		srv interface{},

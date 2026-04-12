@@ -1,7 +1,8 @@
-// Package main is the entry point for the nexus-cli, a command-line
-// client for interacting with the Nexus-Ops workflow engine.
+// Package main 是 nexus-cli 的入口程序。
+// 该 CLI 通过 gRPC 与 Nexus-Ops 服务端通信，
+// 用于提交工作流、查询状态和实时订阅执行事件。
 //
-// Usage:
+// 常用命令：
 //
 //	nexus-cli workflow submit <file.yaml>
 //	nexus-cli workflow status <id>
@@ -30,14 +31,14 @@ func main() {
 	}
 }
 
-// rootCmd builds the Cobra command tree.
+// rootCmd 构建 Cobra 命令树。
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
 		Use:   "nexus-cli",
 		Short: "CLI client for the Nexus-Ops workflow engine",
-		Long: `nexus-cli connects to a running Nexus-Ops server via gRPC
-and provides commands to submit workflows, query status,
-and stream task execution events in real-time.`,
+		Long: `nexus-cli 通过 gRPC 连接运行中的 Nexus-Ops 服务，
+提供工作流提交、状态查询与实时事件流订阅能力。`,
+		// 错误由各命令自行格式化输出，避免 Cobra 二次打印。
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -49,7 +50,7 @@ and stream task execution events in real-time.`,
 	return root
 }
 
-// workflowCmd is the parent command for workflow operations.
+// workflowCmd 是 workflow 子命令的父命令。
 func workflowCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "workflow",
@@ -63,7 +64,7 @@ func workflowCmd() *cobra.Command {
 	return cmd
 }
 
-// submitCmd implements `nexus-cli workflow submit <file.yaml>`.
+// submitCmd 实现 workflow submit 命令。
 func submitCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "submit <file.yaml>",
@@ -72,14 +73,14 @@ func submitCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f := ncli.NewFormatter(os.Stdout, noColor)
 
-			// Read the workflow file.
+			// 读取工作流定义文件。
 			data, err := ncli.ReadWorkflowFile(args[0])
 			if err != nil {
 				f.Error(fmt.Sprintf("Failed to read file: %v", err))
 				return err
 			}
 
-			// Connect to server.
+			// 建立 gRPC 连接。
 			client, err := ncli.Dial(serverAddr)
 			if err != nil {
 				f.Error(fmt.Sprintf("Connection failed: %v", err))
@@ -87,7 +88,7 @@ func submitCmd() *cobra.Command {
 			}
 			defer client.Close()
 
-			// Submit.
+			// 提交工作流。
 			id, status, err := client.SubmitWorkflow(cmd.Context(), data)
 			if err != nil {
 				f.Error(fmt.Sprintf("Submit failed: %v", err))
@@ -100,7 +101,7 @@ func submitCmd() *cobra.Command {
 	}
 }
 
-// statusCmd implements `nexus-cli workflow status <id>`.
+// statusCmd 实现 workflow status 命令。
 func statusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status <workflow-id>",
@@ -128,14 +129,14 @@ func statusCmd() *cobra.Command {
 	}
 }
 
-// streamCmd implements `nexus-cli workflow stream <id>`.
+// streamCmd 实现 workflow stream 命令。
 func streamCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "stream <workflow-id>",
 		Short: "Stream task execution events in real-time",
-		Long: `Opens a server-streaming gRPC connection and prints each
-execution event with colored formatting as tasks execute.
-Press Ctrl+C to stop streaming.`,
+		Long: `该命令会建立服务端流式 gRPC 连接，
+并在任务执行过程中实时打印事件。
+按 Ctrl+C 可安全退出订阅。`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			f := ncli.NewFormatter(os.Stdout, noColor)
@@ -147,7 +148,7 @@ Press Ctrl+C to stop streaming.`,
 			}
 			defer client.Close()
 
-			// Set up signal handling for graceful Ctrl+C.
+			// 绑定进程信号，支持 Ctrl+C 优雅取消流式订阅。
 			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 

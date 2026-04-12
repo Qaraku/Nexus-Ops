@@ -8,8 +8,8 @@ import (
 	"testing"
 )
 
-// mockQdrant creates an httptest server that simulates Qdrant REST API
-// endpoints. It records requests for verification and serves canned responses.
+// mockQdrant 创建一个模拟 Qdrant REST API 的 httptest 服务。
+// 它会记录请求便于断言，并返回预置响应。
 func mockQdrant(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *QdrantClient) {
 	t.Helper()
 	srv := httptest.NewServer(handler)
@@ -41,12 +41,12 @@ func TestQdrantClient_EnsureCollection_Created(t *testing.T) {
 	srv, client := mockQdrant(t, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			// Collection doesn't exist.
+			// 集合不存在。
 			w.WriteHeader(http.StatusNotFound)
 			w.Write([]byte(`{"status": {"error": "not found"}}`))
 		case http.MethodPut:
 			putCalled = true
-			// Verify request body contains correct vector config.
+			// 校验请求体中的向量配置是否正确。
 			var body map[string]interface{}
 			json.NewDecoder(r.Body).Decode(&body)
 			vectors, ok := body["vectors"].(map[string]interface{})
@@ -113,7 +113,7 @@ func TestQdrantClient_Upsert(t *testing.T) {
 		t.Fatalf("Upsert: %v", err)
 	}
 
-	// Verify the request body structure.
+	// 校验请求体结构。
 	points, ok := received["points"].([]interface{})
 	if !ok || len(points) != 1 {
 		t.Fatalf("expected 1 point, got %v", received["points"])
@@ -219,7 +219,7 @@ func TestQdrantClient_Search_EmptyResult(t *testing.T) {
 	}
 }
 
-// TestVectorStore_Integration tests the VectorStore with a mock Qdrant backend.
+// TestVectorStore_Integration 使用 mock Qdrant 后端验证 VectorStore 行为。
 func TestVectorStore_Integration(t *testing.T) {
 	var upsertCalled, searchCalled bool
 
@@ -255,7 +255,7 @@ func TestVectorStore_Integration(t *testing.T) {
 
 	ctx := context.Background()
 
-	// Save a record.
+	// 保存一条记录。
 	err = store.Save(ctx, Record{
 		ID:         NewUUID(),
 		Text:       "check disk space",
@@ -269,7 +269,7 @@ func TestVectorStore_Integration(t *testing.T) {
 		t.Error("expected Upsert to be called")
 	}
 
-	// Search.
+	// 执行检索。
 	results, err := store.Search(ctx, "disk check", 5)
 	if err != nil {
 		t.Fatalf("Search: %v", err)

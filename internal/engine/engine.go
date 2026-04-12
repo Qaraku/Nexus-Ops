@@ -1,7 +1,6 @@
-// Package engine ties together the orchestrator, task executor, and tool
-// registry into a single coordinating component. It manages the lifecycle
-// of multiple concurrent workflows and delegates state persistence to
-// repository.Store instead of in-memory workflow maps.
+// Package engine 负责将 orchestrator、task executor 与 tool registry 组装为统一协调组件。
+// 它管理多个并发工作流的生命周期，并将状态持久化委托给 repository.Store，
+// 而不是依赖内存中的工作流映射。
 package engine
 
 import (
@@ -25,7 +24,7 @@ import (
 
 var errStateStoreNotConfigured = errors.New("engine: repository store is not configured")
 
-// WorkflowState holds a persisted snapshot of a workflow execution.
+// WorkflowState 表示工作流执行状态的快照视图。
 type WorkflowState struct {
 	ID      string
 	Status  types.WorkflowStatus
@@ -33,28 +32,27 @@ type WorkflowState struct {
 	Error   string
 }
 
-// Engine is the top-level coordinator that manages workflow submissions,
-// routes events to subscribers, and persists workflow lifecycle data.
+// Engine 是系统顶层协调器，负责工作流提交、事件分发与生命周期状态持久化。
 type Engine struct {
 	scheduler       *orchestrator.Scheduler
 	registry        *tools.Registry
 	stateStore      repository.Store
-	memStore        memory.Store            // Optional memory store; nil disables persistence/search.
-	breaker         *circuitbreaker.Breaker // Optional circuit breaker for tool execution.
-	onCircuitReject func()                  // Called when a task execution is rejected by open breaker.
+	memStore        memory.Store            // 可选的记忆存储；为 nil 时禁用持久化与检索。
+	breaker         *circuitbreaker.Breaker // 可选熔断器，用于工具执行保护。
+	onCircuitReject func()                  // 熔断器打开导致执行被拒绝时触发。
 	logger          *slog.Logger
 	cfg             config.OrchestratorConfig
 	subscribers     *subscriberHub
 }
 
-// New creates an Engine and injects a default in-memory repository store.
+// New 创建 Engine，并注入默认的内存版 repository 存储实现。
 // 生产环境请优先使用 NewWithStore 注入 MySQL 实现。
 func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, memStore ...memory.Store) *Engine {
 	return NewWithStore(cfg, registry, logger, repoinmemory.New(), memStore...)
 }
 
-// NewWithStore creates an Engine with an explicit repository store injection.
-// memStore is optional: pass nil to disable memory persistence/search.
+// NewWithStore 使用显式注入的 repository 存储创建 Engine。
+// memStore 为可选参数；传 nil 表示禁用记忆持久化与检索。
 func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, stateStore repository.Store, memStore ...memory.Store) *Engine {
 	var vectorStore memory.Store
 	if len(memStore) > 0 {
@@ -74,7 +72,8 @@ func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logge
 		subscribers: newSubscriberHub(),
 	}
 
-	// Build the executor function that the scheduler invokes per task.
+	// 构建调度器按任务调用的执行函数。
+	// 每个任务创建独立执行器实例，避免共享可变执行状态。
 	execFn := func(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
 		x := executor.New(task.ID, registry, logger)
 		if e.breaker != nil {
@@ -99,21 +98,19 @@ func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logge
 	return e
 }
 
-// SetCircuitBreaker attaches a circuit breaker that will be propagated
-// to all task executors created by the engine. Must be called before
-// submitting workflows.
+// SetCircuitBreaker 为 Engine 设置熔断器。
+// 该熔断器会传递给后续创建的所有任务执行器，需在提交工作流前调用。
 func (e *Engine) SetCircuitBreaker(cb *circuitbreaker.Breaker) {
 	e.breaker = cb
 }
 
-// OnCircuitReject sets a callback invoked each time a tool execution is
-// rejected by an open circuit breaker.
+// OnCircuitReject 设置回调：每次工具执行因熔断器打开被拒绝时触发。
 func (e *Engine) OnCircuitReject(fn func()) {
 	e.onCircuitReject = fn
 }
 
-// SubmitWorkflow parses the YAML definition, persists initial workflow/task records,
-// and begins asynchronous execution. Returns the generated workflow ID.
+// SubmitWorkflow 解析工作流 YAML，持久化初始工作流/任务记录，
+// 并异步启动执行。返回生成的工作流 ID。
 func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, error) {
 	if e.stateStore == nil {
 		return "", errStateStoreNotConfigured
@@ -168,14 +165,14 @@ func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, e
 	e.subscribers.openWorkflow(id)
 	e.logger.Info("workflow submitted", "workflow_id", id)
 
-	// Launch workflow execution in a background goroutine.
-	// Use context.Background() so the workflow outlives the caller's RPC context.
+	// 在后台 goroutine 启动工作流执行。
+	// 使用 context.Background() 让工作流生命周期独立于调用方 RPC 上下文。
 	go e.runWorkflow(context.Background(), id, dag)
 
 	return id, nil
 }
 
-// GetWorkflowSnapshot returns the latest persisted workflow + task snapshot.
+// GetWorkflowSnapshot 返回最新持久化的工作流及任务快照。
 func (e *Engine) GetWorkflowSnapshot(ctx context.Context, workflowID string) (repository.WorkflowSnapshot, error) {
 	if e.stateStore == nil {
 		return repository.WorkflowSnapshot{}, errStateStoreNotConfigured
@@ -191,7 +188,7 @@ func (e *Engine) GetWorkflowSnapshot(ctx context.Context, workflowID string) (re
 	return snapshot, nil
 }
 
-// GetStatus returns a workflow state view assembled from persisted snapshot data.
+// GetStatus 基于持久化快照组装并返回工作流状态视图。
 func (e *Engine) GetStatus(workflowID string) (WorkflowState, error) {
 	snapshot, err := e.GetWorkflowSnapshot(context.Background(), workflowID)
 	if err != nil {
@@ -211,8 +208,8 @@ func (e *Engine) GetStatus(workflowID string) (WorkflowState, error) {
 	}, nil
 }
 
-// Subscribe creates a new event channel for the given workflow and returns it.
-// If the workflow is already in terminal state, the channel is returned pre-closed.
+// Subscribe 为指定工作流创建并返回事件订阅通道。
+// 若工作流已处于终态，则返回一个已关闭通道。
 func (e *Engine) Subscribe(workflowID string) (<-chan types.ExecutionEvent, func(), error) {
 	if e.stateStore == nil {
 		return nil, nil, errStateStoreNotConfigured
@@ -236,7 +233,7 @@ func (e *Engine) Subscribe(workflowID string) (<-chan types.ExecutionEvent, func
 	return ch, cancel, nil
 }
 
-// runWorkflow drives a workflow to completion and persists all state transitions.
+// runWorkflow 驱动工作流执行到完成，并持久化所有状态迁移。
 func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orchestrator.DAG) {
 	defer e.subscribers.closeWorkflow(workflowID)
 
@@ -244,7 +241,7 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 		e.logger.Error("failed to persist workflow running state", "workflow_id", workflowID, "error", err)
 	}
 
-	// Internal event channel: the scheduler writes here, we fan-out and persist.
+	// 内部事件通道：调度器写入事件，Engine 负责扇出给订阅者并持久化。
 	events := make(chan types.ExecutionEvent, e.cfg.SchedulerBufferSize)
 	fanoutDone := make(chan struct{})
 
@@ -259,6 +256,7 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 	}()
 
 	results, runErr := e.scheduler.Run(ctx, dag, events)
+	// 先关闭 events，再等待 fanout 协程退出，确保事件全部广播并写盘完成。
 	close(events)
 	<-fanoutDone
 
@@ -289,6 +287,7 @@ func (e *Engine) transitionWorkflowStatusWithRetry(workflowID string, to types.W
 	}
 
 	const maxRetries = 3
+	// 基于版本号做乐观锁重试，解决并发状态更新冲突。
 	for i := 0; i < maxRetries; i++ {
 		current, err := e.stateStore.GetWorkflow(context.Background(), workflowID)
 		if err != nil {
@@ -357,6 +356,7 @@ func (e *Engine) persistExecutionEvent(workflowID string, ev types.ExecutionEven
 	var startedAt *time.Time
 	var finishedAt *time.Time
 
+	// 将事件步骤映射为任务状态与时间戳，保持任务快照与事件日志一致。
 	switch ev.Step {
 	case "start":
 		ts := eventAt
@@ -406,6 +406,7 @@ func (e *Engine) persistTaskResult(workflowID string, result types.TaskResult) e
 		step = "error"
 	}
 
+	// 任务结果回写是事件持久化后的最终兜底，补齐输出与最终错误信息。
 	return e.stateStore.UpsertTask(context.Background(), repository.WorkflowTask{
 		WorkflowID:  workflowID,
 		TaskID:      result.TaskID,
@@ -423,6 +424,7 @@ func isTerminalWorkflowStatus(status types.WorkflowStatus) bool {
 	return status == types.WorkflowCompleted || status == types.WorkflowFailed || status == types.WorkflowCancelled
 }
 
+// taskSnapshotToResult 将任务快照转换为对外返回的 TaskResult 视图。
 func taskSnapshotToResult(task repository.WorkflowTask) types.TaskResult {
 	result := types.TaskResult{
 		ExecutorID: task.TaskID,

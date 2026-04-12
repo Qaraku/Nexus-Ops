@@ -7,7 +7,7 @@ import (
 )
 
 func TestLoad_ValidConfig(t *testing.T) {
-	// Create a temporary YAML file with overrides.
+	// 创建带覆盖项的临时 YAML 配置文件。
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.yaml")
 
@@ -28,7 +28,7 @@ orchestrator:
 		t.Fatalf("Load() error: %v", err)
 	}
 
-	// Overridden values.
+	// 覆盖项断言。
 	if cfg.Server.GRPCPort != 9999 {
 		t.Errorf("GRPCPort = %d, want 9999", cfg.Server.GRPCPort)
 	}
@@ -42,7 +42,7 @@ orchestrator:
 		t.Errorf("MaxConcurrentTasks = %d, want 5", cfg.Orchestrator.MaxConcurrentTasks)
 	}
 
-	// Defaults should be preserved for fields not overridden.
+	// 未覆盖字段应保持默认值。
 	if cfg.Memory.QdrantAddr != "localhost:6333" {
 		t.Errorf("QdrantAddr = %q, want default", cfg.Memory.QdrantAddr)
 	}
@@ -61,7 +61,7 @@ func TestLoad_MissingFile(t *testing.T) {
 func TestLoad_InvalidYAML(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "bad.yaml")
-	// Indentation error that yaml.v3 rejects: mapping value in wrong context.
+	// 构造 yaml.v3 会拒绝的缩进错误。
 	if err := os.WriteFile(path, []byte("server:\n\t grpc_port:\n  - broken\n  key: [unterminated"), 0644); err != nil {
 		t.Fatalf("write temp config: %v", err)
 	}

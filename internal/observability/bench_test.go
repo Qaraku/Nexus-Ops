@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-// BenchmarkCounter_Inc measures single-goroutine counter increment throughput.
+// BenchmarkCounter_Inc 测量单 goroutine 下计数器自增吞吐。
 func BenchmarkCounter_Inc(b *testing.B) {
 	c := NewCounter("bench_counter", "Benchmark counter")
 	b.ResetTimer()
@@ -15,8 +15,7 @@ func BenchmarkCounter_Inc(b *testing.B) {
 	}
 }
 
-// BenchmarkCounter_IncParallel measures counter increment throughput
-// under high goroutine concurrency (contention test).
+// BenchmarkCounter_IncParallel 测量高并发场景下计数器自增吞吐（竞争压测）。
 func BenchmarkCounter_IncParallel(b *testing.B) {
 	c := NewCounter("bench_counter_par", "Benchmark parallel counter")
 	b.ResetTimer()
@@ -27,8 +26,7 @@ func BenchmarkCounter_IncParallel(b *testing.B) {
 	})
 }
 
-// BenchmarkHistogram_Observe measures single-goroutine histogram
-// observation throughput.
+// BenchmarkHistogram_Observe 测量单 goroutine 下直方图观测吞吐。
 func BenchmarkHistogram_Observe(b *testing.B) {
 	h := NewHistogram("bench_hist", "Benchmark histogram", DefaultDurationBuckets)
 	b.ResetTimer()
@@ -37,8 +35,7 @@ func BenchmarkHistogram_Observe(b *testing.B) {
 	}
 }
 
-// BenchmarkHistogram_ObserveParallel measures histogram observation
-// throughput under high goroutine concurrency.
+// BenchmarkHistogram_ObserveParallel 测量高并发场景下直方图观测吞吐。
 func BenchmarkHistogram_ObserveParallel(b *testing.B) {
 	h := NewHistogram("bench_hist_par", "Benchmark parallel histogram", DefaultDurationBuckets)
 	b.ResetTimer()
@@ -49,12 +46,12 @@ func BenchmarkHistogram_ObserveParallel(b *testing.B) {
 	})
 }
 
-// BenchmarkRegistry_Handler measures the cost of rendering all engine
-// metrics to Prometheus text format (simulates /metrics scrape).
+// BenchmarkRegistry_Handler 测量导出全部指标为 Prometheus 文本格式的开销，
+// 用于模拟 /metrics 抓取成本。
 func BenchmarkRegistry_Handler(b *testing.B) {
 	m := NewEngineMetrics()
 
-	// Pre-populate with realistic data volume.
+	// 先灌入接近真实场景的数据量。
 	for i := 0; i < 1000; i++ {
 		m.WorkflowsSubmitted.Inc("status", "ok")
 		m.WorkflowsCompleted.Inc("status", "completed")
@@ -79,8 +76,7 @@ func BenchmarkRegistry_Handler(b *testing.B) {
 	}
 }
 
-// BenchmarkCounter_HighCardinalityLabels measures counter performance
-// with many distinct label sets (simulates high-cardinality scenario).
+// BenchmarkCounter_HighCardinalityLabels 测量高基数标签场景下计数器性能。
 func BenchmarkCounter_HighCardinalityLabels(b *testing.B) {
 	c := NewCounter("bench_high_card", "High cardinality")
 	labels := make([]string, 200)
@@ -95,8 +91,8 @@ func BenchmarkCounter_HighCardinalityLabels(b *testing.B) {
 	}
 }
 
-// BenchmarkEngineMetrics_MixedWorkload simulates a realistic mixed
-// workload of counter increments and histogram observations.
+// BenchmarkEngineMetrics_MixedWorkload 模拟更接近真实业务的混合负载，
+// 同时包含计数器累加和直方图观测。
 func BenchmarkEngineMetrics_MixedWorkload(b *testing.B) {
 	m := NewEngineMetrics()
 	b.ResetTimer()
@@ -119,7 +115,7 @@ func BenchmarkEngineMetrics_MixedWorkload(b *testing.B) {
 		}
 	})
 
-	// Verify no data corruption after concurrent mixed workload.
+	// 并发混合负载后做一次导出，验证数据结构未损坏。
 	rr := httptest.NewRecorder()
 	m.Registry.Handler()(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if rr.Code != http.StatusOK {

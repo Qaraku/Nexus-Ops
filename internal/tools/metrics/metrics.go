@@ -1,6 +1,6 @@
-// Package metrics implements the MetricsReader tool, which reads
-// live system metrics (CPU, memory, disk, load average) from the
-// Linux /proc filesystem and Go's stdlib os package.
+// Package metrics 实现系统指标读取工具。
+// 该工具从 Linux 的 /proc 文件系统与 Go 运行时读取
+// CPU、内存、磁盘、负载等实时指标。
 package metrics
 
 import (
@@ -13,17 +13,18 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"golang.org/x/sys/unix"
 )
 
-// Input is the JSON schema passed to the metrics tool.
+// Input 是 metrics 工具的 JSON 输入结构。
 type Input struct {
-	// Metric selects which metric to read.
-	// Supported: "cpu", "memory", "disk", "load", "all".
+	// Metric 指定读取哪类指标。
+	// 支持值："cpu"、"memory"、"disk"、"load"、"all"。
 	Metric string `json:"metric"`
 }
 
-// Output is the aggregated metrics result.
+// Output 是聚合后的指标输出结构。
 type Output struct {
 	CPU    *CPUInfo   `json:"cpu,omitempty"`
 	Memory *MemInfo   `json:"memory,omitempty"`
@@ -32,11 +33,11 @@ type Output struct {
 	GoInfo *GoRuntime `json:"go_runtime,omitempty"`
 }
 
-// CPUInfo holds CPU information parsed from /proc/stat.
+// CPUInfo 表示从 /proc/stat 解析出的 CPU 信息。
 type CPUInfo struct {
 	NumCPUs   int     `json:"num_cpus"`
 	ModelName string  `json:"model_name,omitempty"`
-	UsageDesc string  `json:"usage_desc"` // Human-readable summary from /proc/stat.
+	UsageDesc string  `json:"usage_desc"` // 便于展示的人类可读摘要。
 	User      uint64  `json:"user"`
 	System    uint64  `json:"system"`
 	Idle      uint64  `json:"idle"`
@@ -44,7 +45,7 @@ type CPUInfo struct {
 	UsagePct  float64 `json:"usage_pct"` // (total - idle) / total * 100
 }
 
-// MemInfo holds memory metrics from /proc/meminfo.
+// MemInfo 表示从 /proc/meminfo 读取的内存指标。
 type MemInfo struct {
 	TotalKB     uint64  `json:"total_kb"`
 	AvailableKB uint64  `json:"available_kb"`
@@ -54,7 +55,7 @@ type MemInfo struct {
 	Cached      uint64  `json:"cached_kb"`
 }
 
-// DiskInfo holds filesystem usage from syscall Statfs.
+// DiskInfo 表示通过 Statfs 获取的文件系统占用情况。
 type DiskInfo struct {
 	Path       string  `json:"path"`
 	TotalBytes uint64  `json:"total_bytes"`
@@ -63,14 +64,14 @@ type DiskInfo struct {
 	UsagePct   float64 `json:"usage_pct"`
 }
 
-// LoadInfo holds load averages from /proc/loadavg.
+// LoadInfo 表示 /proc/loadavg 提供的负载均值。
 type LoadInfo struct {
 	Load1  float64 `json:"load1"`
 	Load5  float64 `json:"load5"`
 	Load15 float64 `json:"load15"`
 }
 
-// GoRuntime holds Go runtime metrics.
+// GoRuntime 表示 Go 运行时相关指标。
 type GoRuntime struct {
 	NumGoroutine int    `json:"num_goroutine"`
 	NumCPU       int    `json:"num_cpu"`
@@ -79,32 +80,38 @@ type GoRuntime struct {
 	HeapAllocMB  uint64 `json:"heap_alloc_mb"`
 }
 
-// Reader reads live system metrics from the OS.
+// Reader 负责从系统读取实时指标。
 type Reader struct {
-	procPath string // Root path for /proc (allows test injection).
-	diskPath string // Filesystem path for disk usage check.
+	procPath string // /proc 根路径（便于测试注入）。
+	diskPath string // 磁盘占用检测目标路径。
 }
 
-// New creates a MetricsReader. Defaults to /proc for Linux systems.
+// 编译期接口断言：确保 Reader 实现了 tools.Tool。
+var _ tools.Tool = (*Reader)(nil)
+
+// New 创建 Reader，默认读取 Linux 系统的 /proc 与根分区。
 func New() *Reader {
 	return &Reader{procPath: "/proc", diskPath: "/"}
 }
 
-// NewWithPaths creates a MetricsReader with configurable paths (for testing).
+// NewWithPaths 创建可配置路径的 Reader，主要用于测试。
 func NewWithPaths(procPath, diskPath string) *Reader {
 	return &Reader{procPath: procPath, diskPath: diskPath}
 }
 
-// Name implements tools.Tool.
+// Name 返回工具名。
 func (r *Reader) Name() string { return "metrics" }
 
-// Description implements tools.Tool.
+// Description 返回工具描述。
 func (r *Reader) Description() string {
 	return "Reads live system metrics (CPU, memory, disk, load) from the OS"
 }
 
-// Execute implements tools.Tool.
+// Execute 执行指标读取。
+// 单指标模式返回对应字段；all 模式尽量采集全部可得指标。
 func (r *Reader) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
+	_ = ctx // 当前读取逻辑主要是本地文件访问，暂不使用 ctx 取消。
+
 	var in Input
 	if err := json.Unmarshal(input, &in); err != nil {
 		return nil, fmt.Errorf("metrics: invalid input: %w", err)
@@ -128,6 +135,7 @@ func (r *Reader) Execute(ctx context.Context, input json.RawMessage) (json.RawMe
 	case "load":
 		out.Load, err = r.readLoad()
 	case "all":
+		// all 模式下单项失败不阻断整体返回，优先给出部分可用数据。
 		out.CPU, _ = r.readCPU()
 		out.Memory, _ = r.readMemory()
 		out.Disk, _ = r.readDisk()
@@ -145,7 +153,7 @@ func (r *Reader) Execute(ctx context.Context, input json.RawMessage) (json.RawMe
 	return result, nil
 }
 
-// readCPU parses /proc/stat for aggregate CPU counters.
+// readCPU 从 /proc/stat 读取聚合 CPU 计数。
 func (r *Reader) readCPU() (*CPUInfo, error) {
 	data, err := os.ReadFile(r.procPath + "/stat")
 	if err != nil {
@@ -185,7 +193,7 @@ func (r *Reader) readCPU() (*CPUInfo, error) {
 			UsageDesc: fmt.Sprintf("%.1f%% used (%d CPUs)", usagePct, runtime.NumCPU()),
 		}
 
-		// Try to read model name from /proc/cpuinfo.
+		// 补充读取 CPU 型号信息（若可用）。
 		info.ModelName = r.readCPUModel()
 
 		return info, nil
@@ -194,7 +202,7 @@ func (r *Reader) readCPU() (*CPUInfo, error) {
 	return nil, fmt.Errorf("/proc/stat: cpu line not found")
 }
 
-// readCPUModel extracts the first "model name" from /proc/cpuinfo.
+// readCPUModel 从 /proc/cpuinfo 提取首个 model name。
 func (r *Reader) readCPUModel() string {
 	data, err := os.ReadFile(r.procPath + "/cpuinfo")
 	if err != nil {
@@ -213,7 +221,7 @@ func (r *Reader) readCPUModel() string {
 	return ""
 }
 
-// readMemory parses /proc/meminfo.
+// readMemory 解析 /proc/meminfo。
 func (r *Reader) readMemory() (*MemInfo, error) {
 	data, err := os.ReadFile(r.procPath + "/meminfo")
 	if err != nil {
@@ -250,7 +258,7 @@ func (r *Reader) readMemory() (*MemInfo, error) {
 	return info, nil
 }
 
-// readDisk uses Statfs to get filesystem usage for the configured path.
+// readDisk 使用 Statfs 获取指定路径所在文件系统占用。
 func (r *Reader) readDisk() (*DiskInfo, error) {
 	var stat unix.Statfs_t
 	if err := unix.Statfs(r.diskPath, &stat); err != nil {
@@ -275,7 +283,7 @@ func (r *Reader) readDisk() (*DiskInfo, error) {
 	}, nil
 }
 
-// readLoad parses /proc/loadavg.
+// readLoad 解析 /proc/loadavg。
 func (r *Reader) readLoad() (*LoadInfo, error) {
 	data, err := os.ReadFile(r.procPath + "/loadavg")
 	if err != nil {
@@ -298,7 +306,7 @@ func (r *Reader) readLoad() (*LoadInfo, error) {
 	}, nil
 }
 
-// readGoRuntime collects Go runtime stats.
+// readGoRuntime 采集 Go 运行时指标。
 func (r *Reader) readGoRuntime() *GoRuntime {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)

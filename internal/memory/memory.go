@@ -1,13 +1,11 @@
-// Package memory provides an optional vector-backed record store.
+// Package memory 提供可选的向量化记录存储能力。
 //
-// It can persist task outputs and metadata and supports similarity search
-// over historical records.
+// 该模块可持久化任务输出与元数据，并支持基于历史记录的相似度检索。
 //
-// Architecture:
-//   - Embedder: converts text to dense vectors (HashEmbedder for local use,
-//     pluggable interface for remote embedding services).
-//   - Store: persists and searches vector records. Two implementations:
-//     VectorStore (Qdrant-backed) and LocalStore (in-memory, for tests).
+// 架构：
+//   - Embedder：将文本转换为稠密向量（本地默认 HashEmbedder，也可替换远程 embedding 服务）。
+//   - Store：负责向量记录的持久化与检索。当前提供两种实现：
+//     VectorStore（Qdrant 后端）与 LocalStore（内存实现，便于测试）。
 package memory
 
 import (
@@ -18,47 +16,47 @@ import (
 	"time"
 )
 
-// Embedder converts text into a dense vector representation.
-// Implementations must be deterministic (same input → same output)
-// and return vectors of exactly Dim() dimensions.
+// Embedder 将文本转换为稠密向量表示。
+// 实现必须满足确定性（相同输入得到相同输出），
+// 且返回向量维度必须严格等于 Dim()。
 type Embedder interface {
-	// Embed converts text into a float32 vector of length Dim().
+	// Embed 将文本转换为长度为 Dim() 的 float32 向量。
 	Embed(text string) []float32
 
-	// Dim returns the dimensionality of the embedding space.
+	// Dim 返回 embedding 空间维度。
 	Dim() int
 }
 
-// Record represents a single stored entry. It captures a task's input/output
-// text, metadata, and (on search results) a similarity score.
+// Record 表示一条存储记录。
+// 它包含任务输入/输出文本、元数据，以及检索结果中的相似度分值。
 type Record struct {
 	ID         string
-	Text       string    // Combined input + output text
-	WorkflowID string    // Workflow that produced this record
-	ExecutorID string    // Executor that produced this record
-	TaskID     string    // Task within the workflow
-	Tool       string    // Tool used to produce the result
-	CreatedAt  time.Time // When the record was created
-	Score      float32   // Cosine similarity (populated on search results only)
+	Text       string    // 合并后的输入与输出文本
+	WorkflowID string    // 产生该记录的工作流 ID
+	ExecutorID string    // 产生该记录的执行器 ID
+	TaskID     string    // 工作流中的任务 ID
+	Tool       string    // 生成该结果所使用的工具
+	CreatedAt  time.Time // 记录创建时间
+	Score      float32   // 余弦相似度（仅在检索结果中填充）
 }
 
-// Store is the interface for the memory backend.
-// Implementations must be safe for concurrent use.
+// Store 是记忆后端接口。
+// 实现必须支持并发安全调用。
 type Store interface {
-	// Save persists a record with its embedding to the vector database.
+	// Save 持久化一条记录及其向量表示。
 	Save(ctx context.Context, rec Record) error
 
-	// Search finds the most similar records to the given text.
-	// Returns up to limit results sorted by descending similarity,
-	// filtered by a minimum similarity threshold.
+	// Search 根据给定文本检索最相似的历史记录。
+	// 返回最多 limit 条结果，按相似度降序排列，
+	// 并按最小相似度阈值进行过滤。
 	Search(ctx context.Context, text string, limit int) ([]Record, error)
 
-	// Close releases any resources held by the store.
+	// Close 释放存储实现持有的资源。
 	Close() error
 }
 
-// CosineSimilarity computes the cosine similarity between two vectors.
-// Returns 0 if either vector has zero magnitude.
+// CosineSimilarity 计算两个向量的余弦相似度。
+// 若任一向量模长为 0，则返回 0。
 func CosineSimilarity(a, b []float32) float32 {
 	if len(a) != len(b) {
 		return 0
@@ -75,13 +73,14 @@ func CosineSimilarity(a, b []float32) float32 {
 	return dot / float32(math.Sqrt(float64(normA*normB)))
 }
 
-// NewUUID generates a random UUID v4 string using crypto/rand.
-// Suitable for Qdrant point IDs and memory record identifiers.
+// NewUUID 使用 crypto/rand 生成 UUID v4 字符串。
+// 适用于 Qdrant 点 ID 与 memory 记录主键。
 func NewUUID() string {
 	var b [16]byte
+	// 保持轻量实现：忽略极低概率的随机源读取错误。
 	_, _ = rand.Read(b[:])
-	b[6] = (b[6] & 0x0f) | 0x40 // version 4
-	b[8] = (b[8] & 0x3f) | 0x80 // variant 10
+	b[6] = (b[6] & 0x0f) | 0x40 // UUID 版本位：v4
+	b[8] = (b[8] & 0x3f) | 0x80 // UUID 变体位：RFC 4122
 	return fmt.Sprintf(
 		"%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
 		b[0], b[1], b[2], b[3],

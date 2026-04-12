@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-// helper creates a temp dir with a log file and returns (basePath, cleanup).
+// setupTestLog 创建临时目录和测试日志文件，并返回目录路径。
 func setupTestLog(t *testing.T, filename, content string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -73,7 +73,7 @@ func TestRegexFilter(t *testing.T) {
 }
 
 func TestTruncation(t *testing.T) {
-	// Create a file with 50 lines, limit to 10.
+	// 构造 50 行日志，验证仅返回 10 行。
 	var lines []string
 	for i := 0; i < 50; i++ {
 		lines = append(lines, "log line")
@@ -155,7 +155,7 @@ func TestInvalidJSON(t *testing.T) {
 }
 
 func TestLinesOverride(t *testing.T) {
-	// 20 lines, ask for 5 via input.
+	// 构造 20 行日志，通过输入参数要求返回 5 行。
 	var lines []string
 	for i := 0; i < 20; i++ {
 		lines = append(lines, "line")

@@ -1,5 +1,5 @@
-// Package loganalyzer implements the LogAnalyzer tool, which reads
-// and searches structured log files on the host filesystem.
+// Package loganalyzer 实现日志分析工具。
+// 该工具在主机文件系统中读取日志，并按规则检索匹配行。
 package loganalyzer
 
 import (
@@ -11,16 +11,18 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/nexus-ops/nexus-ops/internal/tools"
 )
 
-// Input is the JSON schema passed to the log_analyzer tool.
+// Input 是 log_analyzer 工具的 JSON 输入结构。
 type Input struct {
-	File    string `json:"file"`              // Relative path under basePath (e.g. "syslog").
-	Pattern string `json:"pattern,omitempty"` // Regex pattern to match. Empty = return all.
-	Lines   int    `json:"lines,omitempty"`   // Max lines to return (tail). 0 = default.
+	File    string `json:"file"`              // basePath 下的相对路径，例如 "syslog"。
+	Pattern string `json:"pattern,omitempty"` // 正则匹配表达式；为空表示不过滤。
+	Lines   int    `json:"lines,omitempty"`   // 最多返回行数（取尾部）；0 表示默认值。
 }
 
-// Output is the JSON result returned to the caller.
+// Output 是返回给调用方的 JSON 结果结构。
 type Output struct {
 	File      string   `json:"file"`
 	Pattern   string   `json:"pattern,omitempty"`
@@ -29,16 +31,18 @@ type Output struct {
 	Truncated bool     `json:"truncated"`
 }
 
-// Analyzer searches log files for regex patterns within a sandboxed
-// base directory. File paths are resolved relative to basePath to
-// prevent directory traversal.
+// Analyzer 在受限基目录内按正则检索日志。
+// 所有文件路径都相对 basePath 解析，以降低目录穿越风险。
 type Analyzer struct {
-	basePath string // Root directory for allowed log files.
-	maxLines int    // Upper bound on returned lines.
+	basePath string // 允许访问的日志根目录。
+	maxLines int    // 返回行数上限。
 }
 
-// New creates a LogAnalyzer. basePath is the root directory that
-// log files are resolved relative to. maxLines caps the output.
+// 编译期接口断言：确保 Analyzer 实现了 tools.Tool。
+var _ tools.Tool = (*Analyzer)(nil)
+
+// New 创建 Analyzer。
+// basePath 是日志根目录，maxLines 用于限制输出规模。
 func New(basePath string, maxLines int) *Analyzer {
 	if maxLines <= 0 {
 		maxLines = 1000
@@ -46,16 +50,16 @@ func New(basePath string, maxLines int) *Analyzer {
 	return &Analyzer{basePath: basePath, maxLines: maxLines}
 }
 
-// Name implements tools.Tool.
+// Name 返回工具名。
 func (a *Analyzer) Name() string { return "log_analyzer" }
 
-// Description implements tools.Tool.
+// Description 返回工具描述。
 func (a *Analyzer) Description() string {
 	return "Searches log files for regex patterns within a sandboxed directory"
 }
 
-// Execute implements tools.Tool. It validates the file path, compiles the
-// regex pattern, and returns matching lines from the tail of the file.
+// Execute 执行日志检索。
+// 处理流程：解析输入 -> 路径安全校验 -> 编译正则 -> 读取并过滤 -> 返回尾部结果。
 func (a *Analyzer) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
 	var in Input
 	if err := json.Unmarshal(input, &in); err != nil {
@@ -66,7 +70,7 @@ func (a *Analyzer) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 		return nil, fmt.Errorf("log_analyzer: file path is required")
 	}
 
-	// Resolve and validate the file path to prevent directory traversal.
+	// 解析并校验路径，阻断目录穿越访问。
 	absPath, err := a.safePath(in.File)
 	if err != nil {
 		return nil, fmt.Errorf("log_analyzer: %w", err)
@@ -77,7 +81,7 @@ func (a *Analyzer) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 		maxLines = a.maxLines
 	}
 
-	// Compile the regex pattern if provided.
+	// 若提供 pattern，则先编译正则。
 	var re *regexp.Regexp
 	if in.Pattern != "" {
 		re, err = regexp.Compile(in.Pattern)
@@ -86,7 +90,7 @@ func (a *Analyzer) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 		}
 	}
 
-	// Read and filter the file.
+	// 读取文件并应用过滤规则。
 	matches, truncated, err := a.readAndFilter(ctx, absPath, re, maxLines)
 	if err != nil {
 		return nil, fmt.Errorf("log_analyzer: %w", err)
@@ -104,10 +108,9 @@ func (a *Analyzer) Execute(ctx context.Context, input json.RawMessage) (json.Raw
 	return result, nil
 }
 
-// safePath resolves the file path relative to basePath and ensures it
-// does not escape via directory traversal ("..").
+// safePath 将路径解析到 basePath 下，并检查是否越界。
 func (a *Analyzer) safePath(file string) (string, error) {
-	// Clean and join with base path.
+	// 先清理路径并拼接到基目录。
 	cleaned := filepath.Clean(file)
 	if filepath.IsAbs(cleaned) {
 		return "", fmt.Errorf("absolute paths are not allowed: %s", file)
@@ -115,7 +118,7 @@ func (a *Analyzer) safePath(file string) (string, error) {
 
 	absPath := filepath.Join(a.basePath, cleaned)
 
-	// Ensure the resolved path is still under basePath.
+	// 确认解析后的绝对路径仍处于 basePath 范围内。
 	absBase, _ := filepath.Abs(a.basePath)
 	absResolved, _ := filepath.Abs(absPath)
 	if !strings.HasPrefix(absResolved, absBase) {
@@ -125,8 +128,8 @@ func (a *Analyzer) safePath(file string) (string, error) {
 	return absPath, nil
 }
 
-// readAndFilter reads the file line by line, applies the regex filter,
-// and returns the last maxLines matching lines.
+// readAndFilter 按行读取文件，应用正则过滤，
+// 最终返回最近的 maxLines 条匹配行。
 func (a *Analyzer) readAndFilter(ctx context.Context, path string, re *regexp.Regexp, maxLines int) ([]string, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -137,7 +140,7 @@ func (a *Analyzer) readAndFilter(ctx context.Context, path string, re *regexp.Re
 	var all []string
 	scanner := bufio.NewScanner(f)
 	for scanner.Scan() {
-		// Respect context cancellation for large files.
+		// 大文件场景下响应取消信号，避免无意义扫描。
 		if ctx.Err() != nil {
 			return nil, false, ctx.Err()
 		}
@@ -152,7 +155,7 @@ func (a *Analyzer) readAndFilter(ctx context.Context, path string, re *regexp.Re
 		return nil, false, fmt.Errorf("error reading file: %w", err)
 	}
 
-	// Return the tail (last maxLines).
+	// 返回尾部 maxLines 条结果。
 	truncated := len(all) > maxLines
 	if truncated {
 		all = all[len(all)-maxLines:]

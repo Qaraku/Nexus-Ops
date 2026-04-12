@@ -1,53 +1,50 @@
 package observability
 
-// EngineMetrics holds all application-level Prometheus metrics for the
-// Nexus-Ops engine. Create via NewEngineMetrics and pass to components
-// that need instrumentation.
+// EngineMetrics 聚合 Nexus-Ops 的应用级 Prometheus 指标。
+// 通过 NewEngineMetrics 创建后，按需注入到各组件进行埋点。
 type EngineMetrics struct {
-	// Registry holds the full metric registry (needed for /metrics handler).
+	// Registry 持有完整指标注册表（/metrics 导出需要）。
 	Registry *Registry
 
-	// WorkflowsSubmitted counts workflows submitted to the engine.
+	// WorkflowsSubmitted 统计提交到引擎的工作流总数。
 	WorkflowsSubmitted *Counter
 
-	// WorkflowsCompleted counts successfully completed workflows, by status.
+	// WorkflowsCompleted 按状态统计完成的工作流总数。
 	WorkflowsCompleted *Counter
 
-	// WorkflowDuration tracks end-to-end workflow execution duration in seconds.
+	// WorkflowDuration 记录工作流端到端执行耗时（秒）。
 	WorkflowDuration *Histogram
 
-	// TasksExecuted counts individual tasks executed, by status.
+	// TasksExecuted 按状态统计任务执行次数。
 	TasksExecuted *Counter
 
-	// TaskDuration tracks per-task execution duration in seconds.
+	// TaskDuration 记录单任务执行耗时（秒）。
 	TaskDuration *Histogram
 
-	// ToolInvocations counts tool calls, labeled by tool name and success/error.
+	// ToolInvocations 按工具名与结果统计工具调用次数。
 	ToolInvocations *Counter
 
-	// ToolDuration tracks per-tool execution duration in seconds.
+	// ToolDuration 记录各工具调用耗时（秒）。
 	ToolDuration *Histogram
 
-	// GRPCRequests counts gRPC requests, labeled by method.
+	// GRPCRequests 按方法统计 gRPC 请求次数。
 	GRPCRequests *Counter
 
-	// ActiveWorkflows tracks the number of currently running workflows.
-	// (Technically a gauge, modeled as counter with inc/dec for simplicity.)
+	// ActiveWorkflows 表示当前运行中的工作流数量。
+	// 严格语义更接近 gauge，这里为简化实现使用可增减计数器模型。
 	ActiveWorkflows *Counter
 
-	// RateLimited counts requests rejected by the rate limiter, labeled by method.
+	// RateLimited 按方法统计被限流拒绝的请求总数。
 	RateLimited *Counter
 
-	// CircuitBreakerTrips counts the number of times a circuit breaker
-	// has tripped from Closed to Open, labeled by breaker name.
+	// CircuitBreakerTrips 按熔断器名称统计从 Closed 切换到 Open 的次数。
 	CircuitBreakerTrips *Counter
 
-	// CircuitBreakerRejections counts requests rejected because the
-	// circuit breaker was open, labeled by breaker name.
+	// CircuitBreakerRejections 按熔断器名称统计 Open 状态下的拒绝次数。
 	CircuitBreakerRejections *Counter
 }
 
-// NewEngineMetrics registers all engine metrics and returns the collection.
+// NewEngineMetrics 注册并返回整套引擎指标。
 func NewEngineMetrics() *EngineMetrics {
 	r := NewRegistry()
 
