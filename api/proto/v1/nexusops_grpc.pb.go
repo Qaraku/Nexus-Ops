@@ -20,6 +20,7 @@ const _ = grpc.SupportPackageIsVersion9
 
 const (
 	NexusEngine_SubmitWorkflow_FullMethodName    = "/nexusops.v1.NexusEngine/SubmitWorkflow"
+	NexusEngine_ListWorkflows_FullMethodName     = "/nexusops.v1.NexusEngine/ListWorkflows"
 	NexusEngine_GetWorkflowStatus_FullMethodName = "/nexusops.v1.NexusEngine/GetWorkflowStatus"
 	NexusEngine_StreamEvents_FullMethodName      = "/nexusops.v1.NexusEngine/StreamEvents"
 )
@@ -32,6 +33,8 @@ const (
 type NexusEngineClient interface {
 	// SubmitWorkflow 接收工作流定义并启动执行。
 	SubmitWorkflow(ctx context.Context, in *SubmitWorkflowRequest, opts ...grpc.CallOption) (*SubmitWorkflowResponse, error)
+	// ListWorkflows 返回最近的工作流列表。
+	ListWorkflows(ctx context.Context, in *ListWorkflowsRequest, opts ...grpc.CallOption) (*ListWorkflowsResponse, error)
 	// GetWorkflowStatus 返回工作流当前状态。
 	GetWorkflowStatus(ctx context.Context, in *GetWorkflowStatusRequest, opts ...grpc.CallOption) (*GetWorkflowStatusResponse, error)
 	// StreamEvents 打开服务端流，
@@ -51,6 +54,16 @@ func (c *nexusEngineClient) SubmitWorkflow(ctx context.Context, in *SubmitWorkfl
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(SubmitWorkflowResponse)
 	err := c.cc.Invoke(ctx, NexusEngine_SubmitWorkflow_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *nexusEngineClient) ListWorkflows(ctx context.Context, in *ListWorkflowsRequest, opts ...grpc.CallOption) (*ListWorkflowsResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListWorkflowsResponse)
+	err := c.cc.Invoke(ctx, NexusEngine_ListWorkflows_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -94,6 +107,8 @@ type NexusEngine_StreamEventsClient = grpc.ServerStreamingClient[ExecutionEvent]
 type NexusEngineServer interface {
 	// SubmitWorkflow 接收工作流定义并启动执行。
 	SubmitWorkflow(context.Context, *SubmitWorkflowRequest) (*SubmitWorkflowResponse, error)
+	// ListWorkflows 返回最近的工作流列表。
+	ListWorkflows(context.Context, *ListWorkflowsRequest) (*ListWorkflowsResponse, error)
 	// GetWorkflowStatus 返回工作流当前状态。
 	GetWorkflowStatus(context.Context, *GetWorkflowStatusRequest) (*GetWorkflowStatusResponse, error)
 	// StreamEvents 打开服务端流，
@@ -111,6 +126,9 @@ type UnimplementedNexusEngineServer struct{}
 
 func (UnimplementedNexusEngineServer) SubmitWorkflow(context.Context, *SubmitWorkflowRequest) (*SubmitWorkflowResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method SubmitWorkflow not implemented")
+}
+func (UnimplementedNexusEngineServer) ListWorkflows(context.Context, *ListWorkflowsRequest) (*ListWorkflowsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListWorkflows not implemented")
 }
 func (UnimplementedNexusEngineServer) GetWorkflowStatus(context.Context, *GetWorkflowStatusRequest) (*GetWorkflowStatusResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetWorkflowStatus not implemented")
@@ -157,6 +175,24 @@ func _NexusEngine_SubmitWorkflow_Handler(srv interface{}, ctx context.Context, d
 	return interceptor(ctx, in, info, handler)
 }
 
+func _NexusEngine_ListWorkflows_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListWorkflowsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(NexusEngineServer).ListWorkflows(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: NexusEngine_ListWorkflows_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(NexusEngineServer).ListWorkflows(ctx, req.(*ListWorkflowsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _NexusEngine_GetWorkflowStatus_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(GetWorkflowStatusRequest)
 	if err := dec(in); err != nil {
@@ -196,6 +232,10 @@ var NexusEngine_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "SubmitWorkflow",
 			Handler:    _NexusEngine_SubmitWorkflow_Handler,
+		},
+		{
+			MethodName: "ListWorkflows",
+			Handler:    _NexusEngine_ListWorkflows_Handler,
 		},
 		{
 			MethodName: "GetWorkflowStatus",

@@ -32,6 +32,19 @@ func (m *mockServer) SubmitWorkflow(_ context.Context, req *pb.SubmitWorkflowReq
 	}, nil
 }
 
+func (m *mockServer) ListWorkflows(_ context.Context, req *pb.ListWorkflowsRequest) (*pb.ListWorkflowsResponse, error) {
+	if req.GetLimit() <= 0 {
+		return &pb.ListWorkflowsResponse{}, nil
+	}
+
+	return &pb.ListWorkflowsResponse{
+		Workflows: []*pb.WorkflowListEntry{
+			{WorkflowId: "wf-list-2", Status: "RUNNING", SubmittedAtUnix: 1713002000},
+			{WorkflowId: "wf-list-1", Status: "COMPLETED", SubmittedAtUnix: 1713001000},
+		},
+	}, nil
+}
+
 func (m *mockServer) GetWorkflowStatus(_ context.Context, req *pb.GetWorkflowStatusRequest) (*pb.GetWorkflowStatusResponse, error) {
 	if m.statusResp != nil {
 		return m.statusResp, nil
@@ -134,6 +147,28 @@ func TestWorkflowStatus(t *testing.T) {
 	}
 	if result.Tasks[0].TaskID != "task-1" {
 		t.Errorf("first task = %q, want 'task-1'", result.Tasks[0].TaskID)
+	}
+}
+
+func TestListWorkflows(t *testing.T) {
+	client, cleanup := startMockServer(t, &mockServer{})
+	defer cleanup()
+
+	workflows, err := client.ListWorkflows(context.Background(), 10)
+	if err != nil {
+		t.Fatalf("ListWorkflows: %v", err)
+	}
+	if len(workflows) != 2 {
+		t.Fatalf("expected 2 workflows, got %d", len(workflows))
+	}
+	if workflows[0].WorkflowID != "wf-list-2" {
+		t.Fatalf("first workflow id = %q, want wf-list-2", workflows[0].WorkflowID)
+	}
+	if workflows[1].Status != "COMPLETED" {
+		t.Fatalf("second workflow status = %q, want COMPLETED", workflows[1].Status)
+	}
+	if workflows[0].SubmittedAt.IsZero() {
+		t.Fatal("submitted_at should be parsed to non-zero time")
 	}
 }
 

@@ -42,6 +42,9 @@ type Store interface {
 	GetWorkflowTasks(ctx context.Context, workflowID string) ([]WorkflowTask, error)
 	// GetWorkflowSnapshot 返回工作流及其任务快照，供查询接口聚合使用。
 	GetWorkflowSnapshot(ctx context.Context, workflowID string) (WorkflowSnapshot, error)
+	// ListWorkflows 返回最近的工作流列表（按提交时间倒序）。
+	// limit <= 0 时由实现层应用默认上限。
+	ListWorkflows(ctx context.Context, limit int) ([]Workflow, error)
 
 	// ListTaskLogs 查询工作流维度的任务日志，按时间升序返回。
 	// limit <= 0 时由实现层应用默认上限，防止无限制扫描。

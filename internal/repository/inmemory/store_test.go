@@ -231,3 +231,34 @@ func TestTransitionStatusUpdatedAtStoredAsUTC(t *testing.T) {
 		t.Fatalf("stored task UpdatedAt location = %v, want %v", tasks[0].UpdatedAt.Location(), time.UTC)
 	}
 }
+
+func TestListWorkflowsRecentFirst(t *testing.T) {
+	t.Parallel()
+
+	store := New()
+	ctx := context.Background()
+
+	base := time.Date(2026, 4, 12, 10, 0, 0, 0, time.UTC)
+	inputs := []repository.Workflow{
+		{WorkflowID: "wf-1", Status: types.WorkflowPending, Version: 1, SubmittedAt: base.Add(-2 * time.Minute), CreatedAt: base.Add(-2 * time.Minute), UpdatedAt: base.Add(-2 * time.Minute)},
+		{WorkflowID: "wf-2", Status: types.WorkflowRunning, Version: 1, SubmittedAt: base.Add(-1 * time.Minute), CreatedAt: base.Add(-1 * time.Minute), UpdatedAt: base.Add(-1 * time.Minute)},
+		{WorkflowID: "wf-3", Status: types.WorkflowCompleted, Version: 1, SubmittedAt: base, CreatedAt: base, UpdatedAt: base},
+	}
+
+	for _, wf := range inputs {
+		if err := store.SaveWorkflow(ctx, wf); err != nil {
+			t.Fatalf("SaveWorkflow(%s) error: %v", wf.WorkflowID, err)
+		}
+	}
+
+	workflows, err := store.ListWorkflows(ctx, 2)
+	if err != nil {
+		t.Fatalf("ListWorkflows() error: %v", err)
+	}
+	if len(workflows) != 2 {
+		t.Fatalf("len(workflows) = %d, want 2", len(workflows))
+	}
+	if workflows[0].WorkflowID != "wf-3" || workflows[1].WorkflowID != "wf-2" {
+		t.Fatalf("unexpected order: got [%s, %s], want [wf-3, wf-2]", workflows[0].WorkflowID, workflows[1].WorkflowID)
+	}
+}

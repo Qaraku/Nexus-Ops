@@ -154,6 +154,37 @@ func TestGRPC_GetWorkflowStatus_NotFound(t *testing.T) {
 	}
 }
 
+func TestGRPC_ListWorkflows(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	// 先提交两个工作流，确保 list 有内容。
+	for i := 0; i < 2; i++ {
+		_, err := client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
+			WorkflowYaml: strings.ReplaceAll(testWorkflowYAML, "\t", "  "),
+		})
+		if err != nil {
+			t.Fatalf("SubmitWorkflow() error: %v", err)
+		}
+	}
+
+	resp, err := client.ListWorkflows(context.Background(), &pb.ListWorkflowsRequest{Limit: 10})
+	if err != nil {
+		t.Fatalf("ListWorkflows() error: %v", err)
+	}
+	if len(resp.GetWorkflows()) == 0 {
+		t.Fatal("expected non-empty workflow list")
+	}
+
+	first := resp.GetWorkflows()[0]
+	if first.GetWorkflowId() == "" {
+		t.Fatal("expected workflow_id in list entry")
+	}
+	if first.GetStatus() == "" {
+		t.Fatal("expected status in list entry")
+	}
+}
+
 func TestGRPC_StreamEvents(t *testing.T) {
 	client, cleanup := startTestServer(t)
 	defer cleanup()

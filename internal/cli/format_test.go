@@ -236,6 +236,29 @@ func TestFormat_WorkflowStatus_SummaryOutputTruncates(t *testing.T) {
 	}
 }
 
+func TestFormat_WorkflowList(t *testing.T) {
+	var buf bytes.Buffer
+	f := NewFormatter(&buf, true)
+
+	workflows := []WorkflowListEntry{
+		{WorkflowID: "wf-2", Status: "RUNNING", SubmittedAt: time.Unix(1713002000, 0).UTC()},
+		{WorkflowID: "wf-1", Status: "COMPLETED", SubmittedAt: time.Unix(1713001000, 0).UTC()},
+	}
+
+	f.WorkflowList(workflows)
+	out := buf.String()
+
+	if !strings.Contains(out, "Workflow List") {
+		t.Fatal("missing list header")
+	}
+	if !strings.Contains(out, "wf-2") || !strings.Contains(out, "wf-1") {
+		t.Fatal("missing workflow IDs")
+	}
+	if !strings.Contains(out, "RUNNING") || !strings.Contains(out, "COMPLETED") {
+		t.Fatal("missing workflow status badges")
+	}
+}
+
 func TestStreamHeaderAndFooter(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, true)

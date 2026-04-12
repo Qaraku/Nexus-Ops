@@ -188,6 +188,22 @@ func (e *Engine) GetWorkflowSnapshot(ctx context.Context, workflowID string) (re
 	return snapshot, nil
 }
 
+// ListWorkflows 返回最近的工作流列表（按提交时间倒序）。
+func (e *Engine) ListWorkflows(ctx context.Context, limit int) ([]repository.Workflow, error) {
+	if e.stateStore == nil {
+		return nil, errStateStoreNotConfigured
+	}
+	if limit <= 0 {
+		limit = 20
+	}
+
+	workflows, err := e.stateStore.ListWorkflows(ctx, limit)
+	if err != nil {
+		return nil, fmt.Errorf("engine: list workflows: %w", err)
+	}
+	return workflows, nil
+}
+
 // GetStatus 基于持久化快照组装并返回工作流状态视图。
 func (e *Engine) GetStatus(workflowID string) (WorkflowState, error) {
 	snapshot, err := e.GetWorkflowSnapshot(context.Background(), workflowID)

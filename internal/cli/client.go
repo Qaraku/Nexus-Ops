@@ -66,6 +66,25 @@ func (c *Client) SubmitWorkflow(ctx context.Context, yamlData []byte) (id string
 	return resp.GetWorkflowId(), resp.GetStatus(), nil
 }
 
+// ListWorkflows 查询最近的工作流列表。
+func (c *Client) ListWorkflows(ctx context.Context, limit int32) ([]WorkflowListEntry, error) {
+	resp, err := c.engine.ListWorkflows(ctx, &pb.ListWorkflowsRequest{Limit: limit})
+	if err != nil {
+		return nil, fmt.Errorf("list workflows: %w", err)
+	}
+
+	workflows := make([]WorkflowListEntry, 0, len(resp.GetWorkflows()))
+	for _, item := range resp.GetWorkflows() {
+		workflows = append(workflows, WorkflowListEntry{
+			WorkflowID:  item.GetWorkflowId(),
+			Status:      item.GetStatus(),
+			SubmittedAt: time.Unix(item.GetSubmittedAtUnix(), 0).UTC(),
+		})
+	}
+
+	return workflows, nil
+}
+
 // WorkflowStatus 查询工作流当前状态。
 func (c *Client) WorkflowStatus(ctx context.Context, workflowID string) (*StatusResult, error) {
 	resp, err := c.engine.GetWorkflowStatus(ctx, &pb.GetWorkflowStatusRequest{

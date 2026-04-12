@@ -117,6 +117,154 @@ func (x *SubmitWorkflowResponse) GetStatus() string {
 	return ""
 }
 
+type ListWorkflowsRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Limit         int32                  `protobuf:"varint,1,opt,name=limit,proto3" json:"limit,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListWorkflowsRequest) Reset() {
+	*x = ListWorkflowsRequest{}
+	mi := &file_api_proto_nexusops_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListWorkflowsRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListWorkflowsRequest) ProtoMessage() {}
+
+func (x *ListWorkflowsRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_nexusops_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListWorkflowsRequest.ProtoReflect.Descriptor instead.
+func (*ListWorkflowsRequest) Descriptor() ([]byte, []int) {
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *ListWorkflowsRequest) GetLimit() int32 {
+	if x != nil {
+		return x.Limit
+	}
+	return 0
+}
+
+type WorkflowListEntry struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowId      string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
+	Status          string                 `protobuf:"bytes,2,opt,name=status,proto3" json:"status,omitempty"`
+	SubmittedAtUnix int64                  `protobuf:"varint,3,opt,name=submitted_at_unix,json=submittedAtUnix,proto3" json:"submitted_at_unix,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *WorkflowListEntry) Reset() {
+	*x = WorkflowListEntry{}
+	mi := &file_api_proto_nexusops_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *WorkflowListEntry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*WorkflowListEntry) ProtoMessage() {}
+
+func (x *WorkflowListEntry) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_nexusops_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use WorkflowListEntry.ProtoReflect.Descriptor instead.
+func (*WorkflowListEntry) Descriptor() ([]byte, []int) {
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *WorkflowListEntry) GetWorkflowId() string {
+	if x != nil {
+		return x.WorkflowId
+	}
+	return ""
+}
+
+func (x *WorkflowListEntry) GetStatus() string {
+	if x != nil {
+		return x.Status
+	}
+	return ""
+}
+
+func (x *WorkflowListEntry) GetSubmittedAtUnix() int64 {
+	if x != nil {
+		return x.SubmittedAtUnix
+	}
+	return 0
+}
+
+type ListWorkflowsResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Workflows     []*WorkflowListEntry   `protobuf:"bytes,1,rep,name=workflows,proto3" json:"workflows,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListWorkflowsResponse) Reset() {
+	*x = ListWorkflowsResponse{}
+	mi := &file_api_proto_nexusops_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListWorkflowsResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListWorkflowsResponse) ProtoMessage() {}
+
+func (x *ListWorkflowsResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_api_proto_nexusops_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListWorkflowsResponse.ProtoReflect.Descriptor instead.
+func (*ListWorkflowsResponse) Descriptor() ([]byte, []int) {
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *ListWorkflowsResponse) GetWorkflows() []*WorkflowListEntry {
+	if x != nil {
+		return x.Workflows
+	}
+	return nil
+}
+
 type GetWorkflowStatusRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkflowId    string                 `protobuf:"bytes,1,opt,name=workflow_id,json=workflowId,proto3" json:"workflow_id,omitempty"`
@@ -126,7 +274,7 @@ type GetWorkflowStatusRequest struct {
 
 func (x *GetWorkflowStatusRequest) Reset() {
 	*x = GetWorkflowStatusRequest{}
-	mi := &file_api_proto_nexusops_proto_msgTypes[2]
+	mi := &file_api_proto_nexusops_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -138,7 +286,7 @@ func (x *GetWorkflowStatusRequest) String() string {
 func (*GetWorkflowStatusRequest) ProtoMessage() {}
 
 func (x *GetWorkflowStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_nexusops_proto_msgTypes[2]
+	mi := &file_api_proto_nexusops_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -151,7 +299,7 @@ func (x *GetWorkflowStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkflowStatusRequest.ProtoReflect.Descriptor instead.
 func (*GetWorkflowStatusRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{2}
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *GetWorkflowStatusRequest) GetWorkflowId() string {
@@ -172,7 +320,7 @@ type GetWorkflowStatusResponse struct {
 
 func (x *GetWorkflowStatusResponse) Reset() {
 	*x = GetWorkflowStatusResponse{}
-	mi := &file_api_proto_nexusops_proto_msgTypes[3]
+	mi := &file_api_proto_nexusops_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -184,7 +332,7 @@ func (x *GetWorkflowStatusResponse) String() string {
 func (*GetWorkflowStatusResponse) ProtoMessage() {}
 
 func (x *GetWorkflowStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_nexusops_proto_msgTypes[3]
+	mi := &file_api_proto_nexusops_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -197,7 +345,7 @@ func (x *GetWorkflowStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetWorkflowStatusResponse.ProtoReflect.Descriptor instead.
 func (*GetWorkflowStatusResponse) Descriptor() ([]byte, []int) {
-	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{3}
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *GetWorkflowStatusResponse) GetWorkflowId() string {
@@ -234,7 +382,7 @@ type TaskStatusEntry struct {
 
 func (x *TaskStatusEntry) Reset() {
 	*x = TaskStatusEntry{}
-	mi := &file_api_proto_nexusops_proto_msgTypes[4]
+	mi := &file_api_proto_nexusops_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -246,7 +394,7 @@ func (x *TaskStatusEntry) String() string {
 func (*TaskStatusEntry) ProtoMessage() {}
 
 func (x *TaskStatusEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_nexusops_proto_msgTypes[4]
+	mi := &file_api_proto_nexusops_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -259,7 +407,7 @@ func (x *TaskStatusEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskStatusEntry.ProtoReflect.Descriptor instead.
 func (*TaskStatusEntry) Descriptor() ([]byte, []int) {
-	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{4}
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *TaskStatusEntry) GetTaskId() string {
@@ -306,7 +454,7 @@ type StreamEventsRequest struct {
 
 func (x *StreamEventsRequest) Reset() {
 	*x = StreamEventsRequest{}
-	mi := &file_api_proto_nexusops_proto_msgTypes[5]
+	mi := &file_api_proto_nexusops_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -318,7 +466,7 @@ func (x *StreamEventsRequest) String() string {
 func (*StreamEventsRequest) ProtoMessage() {}
 
 func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_nexusops_proto_msgTypes[5]
+	mi := &file_api_proto_nexusops_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -331,7 +479,7 @@ func (x *StreamEventsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StreamEventsRequest.ProtoReflect.Descriptor instead.
 func (*StreamEventsRequest) Descriptor() ([]byte, []int) {
-	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{5}
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *StreamEventsRequest) GetWorkflowId() string {
@@ -354,7 +502,7 @@ type ExecutionEvent struct {
 
 func (x *ExecutionEvent) Reset() {
 	*x = ExecutionEvent{}
-	mi := &file_api_proto_nexusops_proto_msgTypes[6]
+	mi := &file_api_proto_nexusops_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -366,7 +514,7 @@ func (x *ExecutionEvent) String() string {
 func (*ExecutionEvent) ProtoMessage() {}
 
 func (x *ExecutionEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_api_proto_nexusops_proto_msgTypes[6]
+	mi := &file_api_proto_nexusops_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -379,7 +527,7 @@ func (x *ExecutionEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExecutionEvent.ProtoReflect.Descriptor instead.
 func (*ExecutionEvent) Descriptor() ([]byte, []int) {
-	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{6}
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ExecutionEvent) GetTaskId() string {
@@ -427,7 +575,16 @@ const file_api_proto_nexusops_proto_rawDesc = "" +
 	"\x16SubmitWorkflowResponse\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12\x16\n" +
-	"\x06status\x18\x02 \x01(\tR\x06status\";\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\",\n" +
+	"\x14ListWorkflowsRequest\x12\x14\n" +
+	"\x05limit\x18\x01 \x01(\x05R\x05limit\"x\n" +
+	"\x11WorkflowListEntry\x12\x1f\n" +
+	"\vworkflow_id\x18\x01 \x01(\tR\n" +
+	"workflowId\x12\x16\n" +
+	"\x06status\x18\x02 \x01(\tR\x06status\x12*\n" +
+	"\x11submitted_at_unix\x18\x03 \x01(\x03R\x0fsubmittedAtUnix\"U\n" +
+	"\x15ListWorkflowsResponse\x12<\n" +
+	"\tworkflows\x18\x01 \x03(\v2\x1e.nexusops.v1.WorkflowListEntryR\tworkflows\";\n" +
 	"\x18GetWorkflowStatusRequest\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\"\x88\x01\n" +
@@ -450,9 +607,10 @@ const file_api_proto_nexusops_proto_rawDesc = "" +
 	"\x04step\x18\x02 \x01(\tR\x04step\x12\x18\n" +
 	"\acontent\x18\x03 \x01(\tR\acontent\x12\x1b\n" +
 	"\ttool_call\x18\x04 \x01(\tR\btoolCall\x12%\n" +
-	"\x0etimestamp_unix\x18\x05 \x01(\x03R\rtimestampUnix2\x9d\x02\n" +
+	"\x0etimestamp_unix\x18\x05 \x01(\x03R\rtimestampUnix2\xf5\x02\n" +
 	"\vNexusEngine\x12Y\n" +
-	"\x0eSubmitWorkflow\x12\".nexusops.v1.SubmitWorkflowRequest\x1a#.nexusops.v1.SubmitWorkflowResponse\x12b\n" +
+	"\x0eSubmitWorkflow\x12\".nexusops.v1.SubmitWorkflowRequest\x1a#.nexusops.v1.SubmitWorkflowResponse\x12V\n" +
+	"\rListWorkflows\x12!.nexusops.v1.ListWorkflowsRequest\x1a\".nexusops.v1.ListWorkflowsResponse\x12b\n" +
 	"\x11GetWorkflowStatus\x12%.nexusops.v1.GetWorkflowStatusRequest\x1a&.nexusops.v1.GetWorkflowStatusResponse\x12O\n" +
 	"\fStreamEvents\x12 .nexusops.v1.StreamEventsRequest\x1a\x1b.nexusops.v1.ExecutionEvent0\x01B-Z+github.com/nexus-ops/nexus-ops/api/proto/v1b\x06proto3"
 
@@ -468,29 +626,35 @@ func file_api_proto_nexusops_proto_rawDescGZIP() []byte {
 	return file_api_proto_nexusops_proto_rawDescData
 }
 
-var file_api_proto_nexusops_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_api_proto_nexusops_proto_msgTypes = make([]protoimpl.MessageInfo, 10)
 var file_api_proto_nexusops_proto_goTypes = []any{
 	(*SubmitWorkflowRequest)(nil),     // 0: nexusops.v1.SubmitWorkflowRequest
 	(*SubmitWorkflowResponse)(nil),    // 1: nexusops.v1.SubmitWorkflowResponse
-	(*GetWorkflowStatusRequest)(nil),  // 2: nexusops.v1.GetWorkflowStatusRequest
-	(*GetWorkflowStatusResponse)(nil), // 3: nexusops.v1.GetWorkflowStatusResponse
-	(*TaskStatusEntry)(nil),           // 4: nexusops.v1.TaskStatusEntry
-	(*StreamEventsRequest)(nil),       // 5: nexusops.v1.StreamEventsRequest
-	(*ExecutionEvent)(nil),            // 6: nexusops.v1.ExecutionEvent
+	(*ListWorkflowsRequest)(nil),      // 2: nexusops.v1.ListWorkflowsRequest
+	(*WorkflowListEntry)(nil),         // 3: nexusops.v1.WorkflowListEntry
+	(*ListWorkflowsResponse)(nil),     // 4: nexusops.v1.ListWorkflowsResponse
+	(*GetWorkflowStatusRequest)(nil),  // 5: nexusops.v1.GetWorkflowStatusRequest
+	(*GetWorkflowStatusResponse)(nil), // 6: nexusops.v1.GetWorkflowStatusResponse
+	(*TaskStatusEntry)(nil),           // 7: nexusops.v1.TaskStatusEntry
+	(*StreamEventsRequest)(nil),       // 8: nexusops.v1.StreamEventsRequest
+	(*ExecutionEvent)(nil),            // 9: nexusops.v1.ExecutionEvent
 }
 var file_api_proto_nexusops_proto_depIdxs = []int32{
-	4, // 0: nexusops.v1.GetWorkflowStatusResponse.tasks:type_name -> nexusops.v1.TaskStatusEntry
-	0, // 1: nexusops.v1.NexusEngine.SubmitWorkflow:input_type -> nexusops.v1.SubmitWorkflowRequest
-	2, // 2: nexusops.v1.NexusEngine.GetWorkflowStatus:input_type -> nexusops.v1.GetWorkflowStatusRequest
-	5, // 3: nexusops.v1.NexusEngine.StreamEvents:input_type -> nexusops.v1.StreamEventsRequest
-	1, // 4: nexusops.v1.NexusEngine.SubmitWorkflow:output_type -> nexusops.v1.SubmitWorkflowResponse
-	3, // 5: nexusops.v1.NexusEngine.GetWorkflowStatus:output_type -> nexusops.v1.GetWorkflowStatusResponse
-	6, // 6: nexusops.v1.NexusEngine.StreamEvents:output_type -> nexusops.v1.ExecutionEvent
-	4, // [4:7] is the sub-list for method output_type
-	1, // [1:4] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	3, // 0: nexusops.v1.ListWorkflowsResponse.workflows:type_name -> nexusops.v1.WorkflowListEntry
+	7, // 1: nexusops.v1.GetWorkflowStatusResponse.tasks:type_name -> nexusops.v1.TaskStatusEntry
+	0, // 2: nexusops.v1.NexusEngine.SubmitWorkflow:input_type -> nexusops.v1.SubmitWorkflowRequest
+	2, // 3: nexusops.v1.NexusEngine.ListWorkflows:input_type -> nexusops.v1.ListWorkflowsRequest
+	5, // 4: nexusops.v1.NexusEngine.GetWorkflowStatus:input_type -> nexusops.v1.GetWorkflowStatusRequest
+	8, // 5: nexusops.v1.NexusEngine.StreamEvents:input_type -> nexusops.v1.StreamEventsRequest
+	1, // 6: nexusops.v1.NexusEngine.SubmitWorkflow:output_type -> nexusops.v1.SubmitWorkflowResponse
+	4, // 7: nexusops.v1.NexusEngine.ListWorkflows:output_type -> nexusops.v1.ListWorkflowsResponse
+	6, // 8: nexusops.v1.NexusEngine.GetWorkflowStatus:output_type -> nexusops.v1.GetWorkflowStatusResponse
+	9, // 9: nexusops.v1.NexusEngine.StreamEvents:output_type -> nexusops.v1.ExecutionEvent
+	6, // [6:10] is the sub-list for method output_type
+	2, // [2:6] is the sub-list for method input_type
+	2, // [2:2] is the sub-list for extension type_name
+	2, // [2:2] is the sub-list for extension extendee
+	0, // [0:2] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_nexusops_proto_init() }
@@ -504,7 +668,7 @@ func file_api_proto_nexusops_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_nexusops_proto_rawDesc), len(file_api_proto_nexusops_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   10,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

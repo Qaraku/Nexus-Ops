@@ -5,6 +5,7 @@
 // 常用命令：
 //
 //	nexus-cli workflow submit <file.yaml>
+//	nexus-cli workflow list [--limit N]
 //	nexus-cli workflow status <id>
 //	nexus-cli workflow stream <id>
 package main
@@ -59,8 +60,42 @@ func workflowCmd() *cobra.Command {
 	}
 
 	cmd.AddCommand(submitCmd())
+	cmd.AddCommand(listCmd())
 	cmd.AddCommand(statusCmd())
 	cmd.AddCommand(streamCmd())
+	return cmd
+}
+
+// listCmd 实现 workflow list 命令。
+func listCmd() *cobra.Command {
+	var limit int32
+
+	cmd := &cobra.Command{
+		Use:   "list",
+		Short: "List recent workflows",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f := ncli.NewFormatter(os.Stdout, noColor)
+
+			client, err := ncli.Dial(serverAddr)
+			if err != nil {
+				f.Error(fmt.Sprintf("Connection failed: %v", err))
+				return err
+			}
+			defer client.Close()
+
+			workflows, err := client.ListWorkflows(cmd.Context(), limit)
+			if err != nil {
+				f.Error(fmt.Sprintf("List workflows failed: %v", err))
+				return err
+			}
+
+			f.WorkflowList(workflows)
+			return nil
+		},
+	}
+
+	cmd.Flags().Int32Var(&limit, "limit", 20, "Maximum workflows to return")
 	return cmd
 }
 

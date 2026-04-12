@@ -82,6 +82,27 @@ func (h *handler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflowRequ
 	}, nil
 }
 
+// ListWorkflows 返回最近的工作流列表。
+func (h *handler) ListWorkflows(ctx context.Context, req *pb.ListWorkflowsRequest) (*pb.ListWorkflowsResponse, error) {
+	limit := int(req.GetLimit())
+	workflows, err := h.engine.ListWorkflows(ctx, limit)
+	if err != nil {
+		h.logger.Error("ListWorkflows failed", "error", err)
+		return nil, status.Errorf(codes.Internal, "list workflows: %v", err)
+	}
+
+	entries := make([]*pb.WorkflowListEntry, 0, len(workflows))
+	for _, workflow := range workflows {
+		entries = append(entries, &pb.WorkflowListEntry{
+			WorkflowId:      workflow.WorkflowID,
+			Status:          string(workflow.Status),
+			SubmittedAtUnix: workflow.SubmittedAt.Unix(),
+		})
+	}
+
+	return &pb.ListWorkflowsResponse{Workflows: entries}, nil
+}
+
 // GetWorkflowStatus 返回指定工作流的最新状态快照。
 func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStatusRequest) (*pb.GetWorkflowStatusResponse, error) {
 	if req.GetWorkflowId() == "" {

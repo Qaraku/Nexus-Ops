@@ -15,6 +15,9 @@ import (
 // defaultTaskLogLimit 限制单次读取日志数量，避免无上限查询影响内存占用。
 const defaultTaskLogLimit = 500
 
+// defaultWorkflowListLimit 限制默认返回的工作流数量，避免一次性返回过多记录。
+const defaultWorkflowListLimit = 100
+
 // errStoreClosed 表示仓储已关闭，后续读写都应快速失败。
 var errStoreClosed = errors.New("inmemory store: store already closed")
 
@@ -270,6 +273,40 @@ func (s *Store) GetWorkflowSnapshot(ctx context.Context, workflowID string) (rep
 		Workflow: cloneWorkflow(workflow),
 		Tasks:    tasks,
 	}, nil
+}
+
+func (s *Store) ListWorkflows(ctx context.Context, limit int) ([]repository.Workflow, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if limit <= 0 {
+		limit = defaultWorkflowListLimit
+	}
+
+	workflows := make([]repository.Workflow, 0, len(s.workflows))
+	for _, workflow := range s.workflows {
+		workflows = append(workflows, cloneWorkflow(workflow))
+	}
+
+	// 结果按 submitted_at 倒序排列，便于直接查看最近执行的 workflow。
+	sort.Slice(workflows, func(i, j int) bool {
+		if workflows[i].SubmittedAt.Equal(workflows[j].SubmittedAt) {
+			return workflows[i].WorkflowID > workflows[j].WorkflowID
+		}
+		return workflows[i].SubmittedAt.After(workflows[j].SubmittedAt)
+	})
+
+	if len(workflows) > limit {
+		workflows = workflows[:limit]
+	}
+
+	return workflows, nil
 }
 
 func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) ([]repository.TaskLog, error) {

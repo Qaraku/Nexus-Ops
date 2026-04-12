@@ -9,6 +9,9 @@ service NexusEngine {
   // SubmitWorkflow 接收工作流定义并启动执行。
   rpc SubmitWorkflow(SubmitWorkflowRequest) returns (SubmitWorkflowResponse);
 
+  // ListWorkflows 返回最近的工作流列表。
+  rpc ListWorkflows(ListWorkflowsRequest) returns (ListWorkflowsResponse);
+
   // GetWorkflowStatus 返回工作流当前状态。
   rpc GetWorkflowStatus(GetWorkflowStatusRequest) returns (GetWorkflowStatusResponse);
 
@@ -24,6 +27,20 @@ message SubmitWorkflowRequest {
 message SubmitWorkflowResponse {
   string workflow_id = 1;
   string status = 2;
+}
+
+message ListWorkflowsRequest {
+  int32 limit = 1;
+}
+
+message WorkflowListEntry {
+  string workflow_id = 1;
+  string status = 2;
+  int64 submitted_at_unix = 3;
+}
+
+message ListWorkflowsResponse {
+  repeated WorkflowListEntry workflows = 1;
 }
 
 message GetWorkflowStatusRequest {

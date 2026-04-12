@@ -202,6 +202,33 @@ func (f *Formatter) WorkflowSubmitted(id, status string) {
 	f.Info("Status", f.StatusBadge(status))
 }
 
+// WorkflowList 输出最近工作流列表。
+func (f *Formatter) WorkflowList(workflows []WorkflowListEntry) {
+	f.Header("Workflow List")
+	f.Info("Count", fmt.Sprintf("%d", len(workflows)))
+
+	if len(workflows) == 0 {
+		fmt.Fprintf(f.w, "\n  %s\n\n", f.c(Dim, "No workflows found"))
+		return
+	}
+
+	fmt.Fprintf(f.w, "\n  %s\n", f.c(Bold, "Workflows:"))
+	for _, wf := range workflows {
+		timestamp := "-"
+		if !wf.SubmittedAt.IsZero() {
+			timestamp = wf.SubmittedAt.Local().Format("2006-01-02 15:04:05")
+		}
+
+		fmt.Fprintf(f.w, "    %s  %s  %s  %s\n",
+			f.c(Dim, "├─"),
+			f.c(Bold, wf.WorkflowID),
+			f.StatusBadge(wf.Status),
+			f.c(Dim, timestamp),
+		)
+	}
+	fmt.Fprintln(f.w)
+}
+
 // WorkflowStatus 输出工作流当前状态及任务明细。
 // rawOutput=true 时，任务 output/error 以完整原文模式展示，不做截断。
 func (f *Formatter) WorkflowStatus(id, status string, tasks []TaskEntry, rawOutput bool) {
@@ -273,4 +300,11 @@ type TaskEntry struct {
 	CurrentStep string
 	Output      string
 	Error       string
+}
+
+// WorkflowListEntry 表示 workflow list 输出项。
+type WorkflowListEntry struct {
+	WorkflowID  string
+	Status      string
+	SubmittedAt time.Time
 }

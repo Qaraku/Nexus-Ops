@@ -165,6 +165,38 @@ func TestListTaskLogsUseDefaultLimit(t *testing.T) {
 	}
 }
 
+func TestListWorkflowsUseDefaultLimit(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 4, 5, 12, 0, 0, 0, time.UTC)
+
+	store, mock, cleanup := newMockStore(t)
+	defer cleanup()
+
+	mock.ExpectQuery(regexp.QuoteMeta(queryListWorkflows)).
+		WithArgs(defaultWorkflowListLimit).
+		WillReturnRows(
+			sqlmock.NewRows(workflowColumns()).
+				AddRow("wf-2", "RUNNING", nil, int64(2), now, nil, nil, now, now).
+				AddRow("wf-1", "COMPLETED", nil, int64(3), now.Add(-time.Minute), nil, nil, now, now),
+		)
+
+	workflows, err := store.ListWorkflows(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("ListWorkflows() error: %v", err)
+	}
+	if len(workflows) != 2 {
+		t.Fatalf("len(workflows) = %d, want 2", len(workflows))
+	}
+	if workflows[0].WorkflowID != "wf-2" {
+		t.Fatalf("first workflow id = %q, want wf-2", workflows[0].WorkflowID)
+	}
+
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations not met: %v", err)
+	}
+}
+
 func newMockStore(t *testing.T, opts ...Option) (*Store, sqlmock.Sqlmock, func()) {
 	t.Helper()
 

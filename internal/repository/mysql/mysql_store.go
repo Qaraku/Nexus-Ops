@@ -15,7 +15,8 @@ import (
 )
 
 const (
-	defaultTaskLogLimit = 500
+	defaultTaskLogLimit      = 500
+	defaultWorkflowListLimit = 100
 )
 
 var (
@@ -41,6 +42,15 @@ SELECT
 	created_at, updated_at
 FROM workflows
 WHERE workflow_id = ?`
+
+	queryListWorkflows = `
+SELECT
+	workflow_id, status, error_message, version,
+	submitted_at, started_at, finished_at,
+	created_at, updated_at
+FROM workflows
+ORDER BY submitted_at DESC, workflow_id DESC
+LIMIT ?`
 
 	// 使用 version 乐观锁更新工作流状态。
 	// 只有当 workflow_id + version 同时匹配时才会更新成功，从而避免并发覆盖。
@@ -392,6 +402,37 @@ func (s *Store) GetWorkflowSnapshot(ctx context.Context, workflowID string) (sna
 	}
 
 	return repository.WorkflowSnapshot{Workflow: workflow, Tasks: tasks}, nil
+}
+
+// ListWorkflows 查询最近的工作流记录（按提交时间倒序）。
+func (s *Store) ListWorkflows(ctx context.Context, limit int) ([]repository.Workflow, error) {
+	if err := s.ensureOpen(); err != nil {
+		return nil, err
+	}
+	if limit <= 0 {
+		limit = defaultWorkflowListLimit
+	}
+
+	rows, err := s.db.QueryContext(ctx, queryListWorkflows, limit)
+	if err != nil {
+		return nil, fmt.Errorf("mysql store: list workflows: %w", err)
+	}
+	defer rows.Close()
+
+	workflows := make([]repository.Workflow, 0, limit)
+	for rows.Next() {
+		workflow, scanErr := scanWorkflowRow(rows.Scan)
+		if scanErr != nil {
+			return nil, fmt.Errorf("mysql store: scan workflow row: %w", scanErr)
+		}
+		workflows = append(workflows, workflow)
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mysql store: iterate workflow rows: %w", err)
+	}
+
+	return workflows, nil
 }
 
 // ListTaskLogs 按时间升序分页查询任务日志。
