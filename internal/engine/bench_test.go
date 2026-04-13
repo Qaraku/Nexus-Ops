@@ -3,12 +3,15 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/nexus-ops/nexus-ops/internal/config"
+	"github.com/nexus-ops/nexus-ops/internal/repository"
 	"github.com/nexus-ops/nexus-ops/internal/tools"
 )
 
@@ -77,6 +80,12 @@ tasks:
     depends_on: [left, right]
 `
 
+var (
+	benchWorkflowYAML         = strings.ReplaceAll(benchWorkflow, "\t", "  ")
+	benchParallelWorkflowYAML = strings.ReplaceAll(benchParallelWorkflow, "\t", "  ")
+	benchDiamondWorkflowYAML  = strings.ReplaceAll(benchDiamondWorkflow, "\t", "  ")
+)
+
 var benchCfg = config.OrchestratorConfig{
 	MaxConcurrentTasks:  10,
 	WorkflowTimeout:     30 * time.Second,
@@ -94,7 +103,7 @@ func BenchmarkEngine_SubmitSingleTask(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		id, err := eng.SubmitWorkflow(context.Background(), []byte(benchWorkflow))
+		id, err := eng.SubmitWorkflow(context.Background(), []byte(benchWorkflowYAML))
 		if err != nil {
 			b.Fatalf("submit: %v", err)
 		}
@@ -119,7 +128,7 @@ func BenchmarkEngine_SubmitParallel(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		id, err := eng.SubmitWorkflow(context.Background(), []byte(benchParallelWorkflow))
+		id, err := eng.SubmitWorkflow(context.Background(), []byte(benchParallelWorkflowYAML))
 		if err != nil {
 			b.Fatalf("submit: %v", err)
 		}
@@ -143,7 +152,7 @@ func BenchmarkEngine_SubmitDiamond(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		id, err := eng.SubmitWorkflow(context.Background(), []byte(benchDiamondWorkflow))
+		id, err := eng.SubmitWorkflow(context.Background(), []byte(benchDiamondWorkflowYAML))
 		if err != nil {
 			b.Fatalf("submit: %v", err)
 		}
@@ -168,8 +177,20 @@ func BenchmarkEngine_ConcurrentSubmit(b *testing.B) {
 	b.ResetTimer()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			id, err := eng.SubmitWorkflow(context.Background(), []byte(benchWorkflow))
-			if err != nil {
+			var (
+				id  string
+				err error
+			)
+			for {
+				id, err = eng.SubmitWorkflow(context.Background(), []byte(benchWorkflowYAML))
+				if err == nil {
+					break
+				}
+				if errors.Is(err, repository.ErrVersionConflict) || strings.Contains(err.Error(), "already exists") {
+					// 并发提交下出现瞬时冲突（乐观锁或ID碰撞）时重试，继续统计吞吐。
+					time.Sleep(10 * time.Microsecond)
+					continue
+				}
 				b.Fatalf("submit: %v", err)
 			}
 			for {
