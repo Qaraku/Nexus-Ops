@@ -3,22 +3,6 @@
 # Stop:  docker compose down -v
 
 services:
-  # ── Qdrant vector database ──────────────────────────────────
-  qdrant:
-    image: qdrant/qdrant:v1.14.0
-    ports:
-      - "${QDRANT_HTTP_PORT:-6333}:6333"   # REST API
-      - "${QDRANT_GRPC_PORT:-6334}:6334"   # gRPC API
-    volumes:
-      - qdrant_data:/qdrant/storage
-    healthcheck:
-      # qdrant image does not ship wget/curl; use bash TCP probe instead.
-      test: ["CMD", "bash", "-lc", "echo > /dev/tcp/127.0.0.1/6333"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
-    restart: unless-stopped
-
   # ── Nexus-Ops engine server ─────────────────────────────────
   server:
     build:
@@ -30,9 +14,6 @@ services:
       - "${NEXUS_HEALTH_PORT:-8086}:8086"   # Health + Metrics
     volumes:
       - ./deployments/docker-config.yaml:/etc/nexus-ops/config.yaml:ro
-    depends_on:
-      qdrant:
-        condition: service_healthy
     restart: unless-stopped
 
   # ── Prometheus metrics collector ────────────────────────────
@@ -66,6 +47,5 @@ services:
     restart: unless-stopped
 
 volumes:
-  qdrant_data:
   prometheus_data:
   grafana_data:

@@ -43,9 +43,6 @@ orchestrator:
 	}
 
 	// 未覆盖字段应保持默认值。
-	if cfg.Memory.QdrantAddr != "localhost:6333" {
-		t.Errorf("QdrantAddr = %q, want default", cfg.Memory.QdrantAddr)
-	}
 	if cfg.Tools.Shell.Enabled != true {
 		t.Error("Shell.Enabled should default to true")
 	}

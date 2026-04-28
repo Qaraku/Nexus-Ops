@@ -10,7 +10,7 @@
       "title": "Workflows Submitted (rate)",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "rate(nexus_workflows_submitted_total[1m])",
@@ -25,7 +25,7 @@
       "title": "Workflow Status Breakdown",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "rate(nexus_workflows_completed_total[1m])",
@@ -40,7 +40,7 @@
       "title": "Active Workflows",
       "type": "stat",
       "gridPos": { "h": 4, "w": 6, "x": 0, "y": 8 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "nexus_active_workflows",
@@ -52,7 +52,7 @@
       "title": "Workflow Duration (p50 / p95 / p99)",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 18, "x": 6, "y": 8 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "histogram_quantile(0.50, rate(nexus_workflow_duration_seconds_bucket[5m]))",
@@ -75,7 +75,7 @@
       "title": "Task Execution Rate",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "rate(nexus_tasks_executed_total[1m])",
@@ -90,7 +90,7 @@
       "title": "Task Duration (p50 / p95)",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "histogram_quantile(0.50, rate(nexus_task_duration_seconds_bucket[5m]))",
@@ -109,7 +109,7 @@
       "title": "Tool Invocations (rate by tool)",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "rate(nexus_tool_invocations_total[1m])",
@@ -124,7 +124,7 @@
       "title": "Tool Duration (p95 by tool)",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "histogram_quantile(0.95, rate(nexus_tool_duration_seconds_bucket[5m]))",
@@ -139,7 +139,7 @@
       "title": "gRPC Requests (rate by method)",
       "type": "timeseries",
       "gridPos": { "h": 8, "w": 24, "x": 0, "y": 32 },
-      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "datasource": { "type": "prometheus", "uid": "nexus-prometheus" },
       "targets": [
         {
           "expr": "rate(nexus_grpc_requests_total[1m])",
@@ -154,14 +154,7 @@
   "schemaVersion": 39,
   "tags": ["nexus-ops", "devops"],
   "templating": {
-    "list": [
-      {
-        "name": "DS_PROMETHEUS",
-        "type": "datasource",
-        "query": "prometheus",
-        "current": { "text": "Prometheus", "value": "Prometheus" }
-      }
-    ]
+    "list": []
   },
   "time": { "from": "now-30m", "to": "now" },
   "timepicker": {},

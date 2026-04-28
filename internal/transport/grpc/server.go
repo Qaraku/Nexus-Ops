@@ -10,6 +10,7 @@ import (
 
 	pb "github.com/nexus-ops/nexus-ops/api/proto/v1"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
+	"github.com/nexus-ops/nexus-ops/internal/observability"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -21,6 +22,7 @@ type Server struct {
 	grpcServer *grpc.Server
 	engine     *engine.Engine
 	logger     *slog.Logger
+	metrics    *observability.EngineMetrics
 }
 
 // handler 实现 protobuf 生成的 NexusEngineServer 接口。
@@ -28,19 +30,26 @@ type handler struct {
 	pb.UnimplementedNexusEngineServer
 	engine *engine.Engine
 	logger *slog.Logger
+	metrics *observability.EngineMetrics
 }
 
 // NewServer 创建并装配 gRPC 服务。
 // 可选的 grpc.ServerOption（如拦截器）会透传到底层构造函数。
 func NewServer(eng *engine.Engine, logger *slog.Logger, opts ...grpc.ServerOption) *Server {
+	return NewServerWithMetrics(eng, logger, nil, opts...)
+}
+
+// NewServerWithMetrics 创建并装配可观测增强版 gRPC 服务。
+func NewServerWithMetrics(eng *engine.Engine, logger *slog.Logger, metrics *observability.EngineMetrics, opts ...grpc.ServerOption) *Server {
 	srv := grpc.NewServer(opts...)
-	h := &handler{engine: eng, logger: logger}
+	h := &handler{engine: eng, logger: logger, metrics: metrics}
 	pb.RegisterNexusEngineServer(srv, h)
 
 	return &Server{
 		grpcServer: srv,
 		engine:     eng,
 		logger:     logger,
+		metrics:    metrics,
 	}
 }
 
@@ -65,6 +74,7 @@ func (s *Server) GracefulStop() {
 
 // SubmitWorkflow 接收工作流 YAML 并触发执行。
 func (h *handler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflowRequest) (*pb.SubmitWorkflowResponse, error) {
+	h.incGRPC("SubmitWorkflow")
 	if req.GetWorkflowYaml() == "" {
 		return nil, status.Error(codes.InvalidArgument, "workflow_yaml is required")
 	}
@@ -84,6 +94,7 @@ func (h *handler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflowRequ
 
 // ListWorkflows 返回最近的工作流列表。
 func (h *handler) ListWorkflows(ctx context.Context, req *pb.ListWorkflowsRequest) (*pb.ListWorkflowsResponse, error) {
+	h.incGRPC("ListWorkflows")
 	limit := int(req.GetLimit())
 	workflows, err := h.engine.ListWorkflows(ctx, limit)
 	if err != nil {
@@ -105,6 +116,7 @@ func (h *handler) ListWorkflows(ctx context.Context, req *pb.ListWorkflowsReques
 
 // GetWorkflowStatus 返回指定工作流的最新状态快照。
 func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStatusRequest) (*pb.GetWorkflowStatusResponse, error) {
+	h.incGRPC("GetWorkflowStatus")
 	if req.GetWorkflowId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "workflow_id is required")
 	}
@@ -134,6 +146,7 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 
 // StreamEvents 建立服务端流连接，持续推送指定工作流的实时执行事件。
 func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ExecutionEvent]) error {
+	h.incGRPC("StreamEvents")
 	if req.GetWorkflowId() == "" {
 		return status.Error(codes.InvalidArgument, "workflow_id is required")
 	}
@@ -163,4 +176,11 @@ func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerSt
 
 	h.logger.Info("StreamEvents completed", "workflow_id", req.GetWorkflowId())
 	return nil
+}
+
+func (h *handler) incGRPC(method string) {
+	if h.metrics == nil {
+		return
+	}
+	h.metrics.GRPCRequests.Inc("method", method)
 }

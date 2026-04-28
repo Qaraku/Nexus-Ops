@@ -8,7 +8,7 @@ Nexus-Ops 用于执行用户定义的 DAG 工作流。每个任务都有明确�
 - gRPC 控制面接口：提交工作流、查询状态、订阅事件
 - WebSocket 网关：向前端实时推送执行事件
 - 健康检查与 Prometheus 指标端点
-- 可选 Webhook 接入与可选向量记忆后端
+- 可选 Webhook 接入
 
 ## 解决的问题
 
@@ -29,7 +29,6 @@ Nexus-Ops 通过“可声明、可调度、可观测、可治理”的工作流�
 - 工作流级与任务级超时传播（`context.Context`）
 - 可插拔工具注册表（`shell`、`log_analyzer`、`metrics`）
 - 执行链路熔断与入口限流
-- 可选记忆存储（Qdrant 向量检索）
 
 ## 架构说明
 
@@ -37,7 +36,6 @@ Nexus-Ops 通过“可声明、可调度、可观测、可治理”的工作流�
 
 ```text
 客户端（gRPC/WS） -> 传输层 -> 引擎 -> 编排器/调度器 -> 执行器 -> 工具
-                                                                                                                                                                                    <-> 可选记忆存储
 ```
 
 ## 本地运行（服务端 + CLI）
@@ -123,7 +121,6 @@ go test -v ./test/integration
 | 实时通道 | gorilla/websocket |
 | 配置 | YAML（`gopkg.in/yaml.v3`） |
 | 日志 | `slog`（标准库） |
-| 可选向量后端 | Qdrant |
 | 部署 | Docker + Docker Compose |
 
 ## 项目结构
@@ -139,7 +136,6 @@ nexus-ops/
 │   ├── executor/        # 确定性任务执行器
 │   ├── transport/       # gRPC、WebSocket、Webhook 接入
 │   ├── tools/           # 工具接口与实现
-│   ├── memory/          # 可选向量记忆模块
 │   └── config/          # 配置加载与校验
 ├── api/proto/           # Protobuf 服务定义
 ├── test/integration/    # 端到端集成测试

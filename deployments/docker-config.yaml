@@ -13,12 +13,6 @@ orchestrator:
   workflow_timeout: "5m"
   scheduler_buffer_size: 100
 
-memory:
-  enabled: true
-  qdrant_addr: "qdrant:6333"        # Docker service name resolution
-  collection_name: "nexus_memory"
-  embedding_dim: 384
-
 tools:
   shell:
     enabled: true

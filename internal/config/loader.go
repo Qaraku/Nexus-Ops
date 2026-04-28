@@ -23,12 +23,6 @@ var defaults = Config{
 		TaskTimeout:         5 * time.Minute,
 		SchedulerBufferSize: 100,
 	},
-	Memory: MemoryConfig{
-		Enabled:        false,
-		QdrantAddr:     "localhost:6333",
-		CollectionName: "nexus_memory",
-		EmbeddingDim:   384,
-	},
 	Webhook: WebhookConfig{
 		Enabled:       false,
 		Port:          8091,

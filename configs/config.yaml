@@ -12,11 +12,6 @@ orchestrator:
   task_timeout: "5m"
   scheduler_buffer_size: 100
 
-memory:
-  qdrant_addr: "localhost:6334"
-  collection_name: "nexus_memory"
-  embedding_dim: 384
-
 webhook:
   enabled: false
   port: 8091

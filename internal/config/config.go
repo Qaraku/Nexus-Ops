@@ -8,7 +8,6 @@ import "time"
 type Config struct {
 	Server         ServerConfig         `yaml:"server"`
 	Orchestrator   OrchestratorConfig   `yaml:"orchestrator"`
-	Memory         MemoryConfig         `yaml:"memory"`
 	Webhook        WebhookConfig        `yaml:"webhook"`
 	Tools          ToolsConfig          `yaml:"tools"`
 	RateLimit      RateLimitConfig      `yaml:"rate_limit"`
@@ -29,14 +28,6 @@ type OrchestratorConfig struct {
 	WorkflowTimeout     time.Duration `yaml:"workflow_timeout"`
 	TaskTimeout         time.Duration `yaml:"task_timeout"`
 	SchedulerBufferSize int           `yaml:"scheduler_buffer_size"`
-}
-
-// MemoryConfig 表示向量记忆存储相关配置。
-type MemoryConfig struct {
-	Enabled        bool   `yaml:"enabled"`
-	QdrantAddr     string `yaml:"qdrant_addr"`
-	CollectionName string `yaml:"collection_name"`
-	EmbeddingDim   int    `yaml:"embedding_dim"`
 }
 
 // WebhookConfig 控制 Git Webhook 的 HTTP 接入参数。

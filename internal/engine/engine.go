@@ -14,7 +14,7 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/circuitbreaker"
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/executor"
-	"github.com/nexus-ops/nexus-ops/internal/memory"
+	"github.com/nexus-ops/nexus-ops/internal/observability"
 	"github.com/nexus-ops/nexus-ops/internal/orchestrator"
 	"github.com/nexus-ops/nexus-ops/internal/repository"
 	repoinmemory "github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
@@ -37,7 +37,7 @@ type Engine struct {
 	scheduler       *orchestrator.Scheduler
 	registry        *tools.Registry
 	stateStore      repository.Store
-	memStore        memory.Store            // 可选的记忆存储；为 nil 时禁用持久化与检索。
+	metrics         *observability.EngineMetrics
 	breaker         *circuitbreaker.Breaker // 可选熔断器，用于工具执行保护。
 	onCircuitReject func()                  // 熔断器打开导致执行被拒绝时触发。
 	logger          *slog.Logger
@@ -47,18 +47,12 @@ type Engine struct {
 
 // New 创建 Engine，并注入默认的内存版 repository 存储实现。
 // 生产环境请优先使用 NewWithStore 注入 MySQL 实现。
-func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, memStore ...memory.Store) *Engine {
-	return NewWithStore(cfg, registry, logger, repoinmemory.New(), memStore...)
+func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger) *Engine {
+	return NewWithStore(cfg, registry, logger, repoinmemory.New())
 }
 
 // NewWithStore 使用显式注入的 repository 存储创建 Engine。
-// memStore 为可选参数；传 nil 表示禁用记忆持久化与检索。
-func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, stateStore repository.Store, memStore ...memory.Store) *Engine {
-	var vectorStore memory.Store
-	if len(memStore) > 0 {
-		vectorStore = memStore[0]
-	}
-
+func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, stateStore repository.Store) *Engine {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -66,7 +60,6 @@ func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logge
 	e := &Engine{
 		registry:    registry,
 		stateStore:  stateStore,
-		memStore:    vectorStore,
 		logger:      logger,
 		cfg:         cfg,
 		subscribers: newSubscriberHub(),
@@ -107,6 +100,12 @@ func (e *Engine) SetCircuitBreaker(cb *circuitbreaker.Breaker) {
 // OnCircuitReject 设置回调：每次工具执行因熔断器打开被拒绝时触发。
 func (e *Engine) OnCircuitReject(fn func()) {
 	e.onCircuitReject = fn
+}
+
+// SetMetrics 为 Engine 注入可观测性指标。
+// 传入 nil 表示禁用指标采集，不影响执行主流程。
+func (e *Engine) SetMetrics(metrics *observability.EngineMetrics) {
+	e.metrics = metrics
 }
 
 // SubmitWorkflow 解析工作流 YAML，持久化初始工作流/任务记录，
@@ -160,6 +159,11 @@ func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, e
 	})
 	if err != nil {
 		return "", fmt.Errorf("engine: persist initial workflow state: %w", err)
+	}
+
+	if e.metrics != nil {
+		e.metrics.WorkflowsSubmitted.Inc()
+		e.metrics.ActiveWorkflows.Inc()
 	}
 
 	e.subscribers.openWorkflow(id)
@@ -252,6 +256,19 @@ func (e *Engine) Subscribe(workflowID string) (<-chan types.ExecutionEvent, func
 // runWorkflow 驱动工作流执行到完成，并持久化所有状态迁移。
 func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orchestrator.DAG) {
 	defer e.subscribers.closeWorkflow(workflowID)
+	runStart := time.Now()
+	defer func() {
+		if e.metrics == nil {
+			return
+		}
+		e.metrics.ActiveWorkflows.Add(-1)
+		e.metrics.WorkflowDuration.ObserveDuration(runStart)
+	}()
+
+	taskTypeByID := make(map[string]string, len(dag.Nodes))
+	for _, node := range dag.Nodes {
+		taskTypeByID[node.Task.ID] = string(node.Task.Type)
+	}
 
 	if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowRunning, ""); err != nil {
 		e.logger.Error("failed to persist workflow running state", "workflow_id", workflowID, "error", err)
@@ -280,9 +297,32 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 		if err := e.persistTaskResult(workflowID, result); err != nil {
 			e.logger.Error("failed to persist task result", "workflow_id", workflowID, "task_id", result.TaskID, "error", err)
 		}
+
+		if e.metrics != nil {
+			status := "error"
+			if result.Success {
+				status = "success"
+			}
+			e.metrics.TasksExecuted.Inc("status", status)
+			e.metrics.TaskDuration.Observe(result.Duration.Seconds(), "status", status)
+
+			toolName := taskTypeByID[result.TaskID]
+			if toolName == "" {
+				toolName = "unknown"
+			}
+			toolResult := "error"
+			if result.Success {
+				toolResult = "ok"
+			}
+			e.metrics.ToolInvocations.Inc("tool", toolName, "result", toolResult)
+			e.metrics.ToolDuration.Observe(result.Duration.Seconds(), "tool", toolName)
+		}
 	}
 
 	if runErr != nil {
+		if e.metrics != nil {
+			e.metrics.WorkflowsCompleted.Inc("status", string(types.WorkflowFailed))
+		}
 		e.logger.Error("workflow failed", "workflow_id", workflowID, "error", runErr)
 		if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowFailed, runErr.Error()); err != nil {
 			e.logger.Error("failed to persist workflow failed state", "workflow_id", workflowID, "error", err)
@@ -290,6 +330,9 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 		return
 	}
 
+	if e.metrics != nil {
+		e.metrics.WorkflowsCompleted.Inc("status", string(types.WorkflowCompleted))
+	}
 	if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowCompleted, ""); err != nil {
 		e.logger.Error("failed to persist workflow completed state", "workflow_id", workflowID, "error", err)
 		return

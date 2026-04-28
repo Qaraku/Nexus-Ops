@@ -71,13 +71,11 @@ proto:
 docker-build:
 	docker build -t $(IMAGE_NAME):$(IMAGE_TAG) .
 
-## docker-up: Start the full stack (server + Qdrant) via compose
+## docker-up: Start the full stack via compose
 docker-up:
 	# Prometheus/Grafana images may run as non-root; ensure mounted configs are world-readable.
-	chmod 644 deployments/prometheus.yml \
-		deployments/grafana/provisioning/datasources/prometheus.yml \
-		deployments/grafana/provisioning/dashboards/dashboards.yml \
-		deployments/grafana/dashboards/nexus-ops.json
+	chmod -R o+rX deployments/grafana/provisioning deployments/grafana/dashboards
+	chmod 644 deployments/prometheus.yml
 	docker compose up --build -d
 
 ## docker-down: Stop and remove compose stack

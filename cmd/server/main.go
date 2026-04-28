@@ -18,7 +18,6 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
 	"github.com/nexus-ops/nexus-ops/internal/health"
-	"github.com/nexus-ops/nexus-ops/internal/memory"
 	"github.com/nexus-ops/nexus-ops/internal/middleware"
 	"github.com/nexus-ops/nexus-ops/internal/observability"
 	"github.com/nexus-ops/nexus-ops/internal/ratelimit"
@@ -77,26 +76,7 @@ func main() {
 	registry.Register(loganalyzer.New(cfg.Tools.Logs.BasePath, cfg.Tools.Logs.MaxLines))
 	registry.Register(metrics.New())
 
-	logger.Info("tool registry initialized", "tools", registry.List())
-
-	// --- 4. 初始化记忆存储（可选） ---
-	var memStore memory.Store
-	if cfg.Memory.Enabled {
-		embedder := memory.NewHashEmbedder(cfg.Memory.EmbeddingDim)
-		client := memory.NewQdrantClient(cfg.Memory.QdrantAddr, cfg.Memory.CollectionName)
-		vs, err := memory.NewVectorStore(embedder, client, logger)
-		if err != nil {
-			// 向量库不可用时降级为“无记忆模式”，不影响主执行链路。
-			logger.Warn("memory store unavailable, continuing without memory persistence", "error", err)
-		} else {
-			memStore = vs
-			logger.Info("memory store initialized",
-				"qdrant", cfg.Memory.QdrantAddr,
-				"collection", cfg.Memory.CollectionName,
-				"dim", cfg.Memory.EmbeddingDim,
-			)
-		}
-	}
+logger.Info("tool registry initialized", "tools", registry.List())
 
 	// --- 5. 初始化可观测性指标 ---
 	engineMetrics := observability.NewEngineMetrics()
@@ -135,7 +115,8 @@ func main() {
 	}
 
 	// --- 6. 初始化引擎 ---
-	eng := engine.NewWithStore(cfg.Orchestrator, registry, logger, stateStore, memStore)
+	eng := engine.NewWithStore(cfg.Orchestrator, registry, logger, stateStore)
+	eng.SetMetrics(engineMetrics)
 
 	// --- 6a. 初始化工具执行熔断器 ---
 	cbMaxFail := cfg.CircuitBreaker.MaxFailures
@@ -168,15 +149,6 @@ func main() {
 	// --- 7. 启动健康检查服务（存活、就绪、指标） ---
 	healthSrv := health.New(logger)
 
-	// 就绪检查：当启用记忆模块时，同时校验 Qdrant 可达性。
-	if memStore != nil {
-		healthSrv.AddCheck("qdrant", func(ctx context.Context) error {
-			// 轻量可达性探测；失败会反映在 /readyz 上。
-			_, err := http.Get(fmt.Sprintf("http://%s/readyz", cfg.Memory.QdrantAddr))
-			return err
-		})
-	}
-
 	go func() {
 		mux := http.NewServeMux()
 		mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -200,7 +172,7 @@ func main() {
 	}()
 
 	// --- 8. 启动 gRPC 服务并挂载拦截器链 ---
-	grpcSrv := grpctransport.NewServer(eng, logger,
+	grpcSrv := grpctransport.NewServerWithMetrics(eng, logger, engineMetrics,
 		grpc.ChainUnaryInterceptor(
 			middleware.UnaryRateLimit(limiter, logger, onReject),
 			middleware.UnaryRequestID(logger),
@@ -273,9 +245,6 @@ func main() {
 	}
 	if stateStore != nil {
 		stateStore.Close()
-	}
-	if memStore != nil {
-		memStore.Close()
 	}
 	logger.Info("nexus-ops server stopped")
 }
