@@ -94,7 +94,6 @@ func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.Execu
 
 				s.logger.Info("task dispatched",
 					"task", t.ID,
-					"type", t.Type,
 					"timeout", effectiveTO,
 				)
 				res := s.execFn(taskCtx, t, events)

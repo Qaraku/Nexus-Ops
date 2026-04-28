@@ -7,22 +7,15 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TaskType 表示工作流任务的确定性类型。
-// 它与已注册的工具/执行器实现一一对应。
-type TaskType string
-
-const (
-	TaskTypeShell       TaskType = "shell"
-	TaskTypeLogAnalyzer TaskType = "log_analyzer"
-	TaskTypeMetrics     TaskType = "metrics"
-)
-
 // TaskDef 是工作流中单个任务的用户侧定义。
 // 它由 gRPC 提交的工作流 YAML 解析得到。
+//
+// 版本历史:
+//   2026-04-28 — 移除 Type/Payload 字段，新增 Script 字符串字段，
+//                统一为 "直接执行 shell 脚本" 的极简模型。
 type TaskDef struct {
 	ID        string         `yaml:"id"`
-	Type      TaskType       `yaml:"type"`                 // 确定性任务类型（例如 "shell"）
-	Payload   map[string]any `yaml:"payload,omitempty"`    // 任务的结构化输入
+	Script    string         `yaml:"script"`                // 要执行的 shell 命令
 	Timeout   *time.Duration `yaml:"timeout,omitempty"`    // 可选的任务级超时覆盖
 	DependsOn []string       `yaml:"depends_on,omitempty"` // 必须先完成的上游任务 ID
 }
@@ -63,9 +56,6 @@ func ParseWorkflow(yamlData []byte) (*DAG, error) {
 	for _, t := range def.Tasks {
 		if t.ID == "" {
 			return nil, fmt.Errorf("orchestrator: task missing id")
-		}
-		if t.Type == "" {
-			return nil, fmt.Errorf("orchestrator: task %q missing type", t.ID)
 		}
 		if t.Timeout != nil && *t.Timeout <= 0 {
 			return nil, fmt.Errorf("orchestrator: task %q has invalid timeout %s", t.ID, t.Timeout.String())

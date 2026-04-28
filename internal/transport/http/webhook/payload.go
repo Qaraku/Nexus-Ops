@@ -155,7 +155,9 @@ func parseGitLabPush(body []byte) (PushEvent, error) {
 }
 
 // BuildWorkflowYAML 将 PushEvent 转换为可提交给引擎的 Workflow YAML。
-// 这里把 webhook 元数据放在 payload 中，便于后续任务链读取扩展。
+//
+// 版本历史:
+//   2026-04-28 — type/payload 改为 script 字段。
 func BuildWorkflowYAML(event PushEvent) ([]byte, error) {
 	if strings.TrimSpace(event.Repository) == "" {
 		return nil, errors.New("webhook: repository is required")
@@ -165,9 +167,8 @@ func BuildWorkflowYAML(event PushEvent) ([]byte, error) {
 	}
 
 	type workflowTask struct {
-		ID      string         `yaml:"id"`
-		Type    string         `yaml:"type"`
-		Payload map[string]any `yaml:"payload"`
+		ID     string `yaml:"id"`
+		Script string `yaml:"script"`
 	}
 	type workflowDef struct {
 		Name  string         `yaml:"name"`
@@ -179,18 +180,8 @@ func BuildWorkflowYAML(event PushEvent) ([]byte, error) {
 		Name: name,
 		Tasks: []workflowTask{
 			{
-				ID:   "webhook-dispatch",
-				Type: "shell",
-				Payload: map[string]any{
-					"command":        "echo webhook push accepted",
-					"provider":       event.Provider,
-					"repository":     event.Repository,
-					"branch":         event.Branch,
-					"commit_sha":     event.CommitSHA,
-					"commit_message": event.CommitMessage,
-					"commit_count":   event.CommitCount,
-					"trigger_source": "git_webhook",
-				},
+				ID:     "webhook-dispatch",
+				Script: fmt.Sprintf("echo 'webhook push accepted: %s/%s @ %s'", event.Repository, event.Branch, event.CommitSHA),
 			},
 		},
 	}

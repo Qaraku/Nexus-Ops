@@ -9,7 +9,6 @@ type Config struct {
 	Server         ServerConfig         `yaml:"server"`
 	Orchestrator   OrchestratorConfig   `yaml:"orchestrator"`
 	Webhook        WebhookConfig        `yaml:"webhook"`
-	Tools          ToolsConfig          `yaml:"tools"`
 	RateLimit      RateLimitConfig      `yaml:"rate_limit"`
 	CircuitBreaker CircuitBreakerConfig `yaml:"circuit_breaker"`
 }
@@ -38,32 +37,6 @@ type WebhookConfig struct {
 	Secret        string        `yaml:"secret"`
 	SubmitTimeout time.Duration `yaml:"submit_timeout"`
 	MaxBodyBytes  int64         `yaml:"max_body_bytes"`
-}
-
-// ToolsConfig 聚合所有已注册工具的配置项。
-type ToolsConfig struct {
-	Shell   ShellToolConfig   `yaml:"shell"`
-	Metrics MetricsToolConfig `yaml:"metrics"`
-	Logs    LogsToolConfig    `yaml:"logs"`
-}
-
-// ShellToolConfig 定义受限 shell 执行器配置。
-type ShellToolConfig struct {
-	Enabled         bool          `yaml:"enabled"`
-	AllowedCommands []string      `yaml:"allowed_commands"`
-	Timeout         time.Duration `yaml:"timeout"`
-}
-
-// MetricsToolConfig 定义指标工具的 Prometheus 连接参数。
-type MetricsToolConfig struct {
-	PrometheusURL string        `yaml:"prometheus_url"`
-	Timeout       time.Duration `yaml:"timeout"`
-}
-
-// LogsToolConfig 定义日志分析工具的访问边界。
-type LogsToolConfig struct {
-	BasePath string `yaml:"base_path"`
-	MaxLines int    `yaml:"max_lines"`
 }
 
 // RateLimitConfig 控制全局令牌桶限流器，

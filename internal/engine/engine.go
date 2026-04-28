@@ -18,7 +18,6 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/orchestrator"
 	"github.com/nexus-ops/nexus-ops/internal/repository"
 	repoinmemory "github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
-	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
@@ -35,7 +34,6 @@ type WorkflowState struct {
 // Engine 是系统顶层协调器，负责工作流提交、事件分发与生命周期状态持久化。
 type Engine struct {
 	scheduler       *orchestrator.Scheduler
-	registry        *tools.Registry
 	stateStore      repository.Store
 	metrics         *observability.EngineMetrics
 	breaker         *circuitbreaker.Breaker // 可选熔断器，用于工具执行保护。
@@ -47,18 +45,17 @@ type Engine struct {
 
 // New 创建 Engine，并注入默认的内存版 repository 存储实现。
 // 生产环境请优先使用 NewWithStore 注入 MySQL 实现。
-func New(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger) *Engine {
-	return NewWithStore(cfg, registry, logger, repoinmemory.New())
+func New(cfg config.OrchestratorConfig, logger *slog.Logger) *Engine {
+	return NewWithStore(cfg, logger, repoinmemory.New())
 }
 
 // NewWithStore 使用显式注入的 repository 存储创建 Engine。
-func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logger *slog.Logger, stateStore repository.Store) *Engine {
+func NewWithStore(cfg config.OrchestratorConfig, logger *slog.Logger, stateStore repository.Store) *Engine {
 	if logger == nil {
 		logger = slog.Default()
 	}
 
 	e := &Engine{
-		registry:    registry,
 		stateStore:  stateStore,
 		logger:      logger,
 		cfg:         cfg,
@@ -68,15 +65,7 @@ func NewWithStore(cfg config.OrchestratorConfig, registry *tools.Registry, logge
 	// 构建调度器按任务调用的执行函数。
 	// 每个任务创建独立执行器实例，避免共享可变执行状态。
 	execFn := func(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
-		x := executor.New(task.ID, registry, logger)
-		if e.breaker != nil {
-			x.SetCircuitBreaker(e.breaker)
-		}
-		if e.onCircuitReject != nil {
-			x.OnCircuitReject(func(_ string, _ orchestrator.TaskType) {
-				e.onCircuitReject()
-			})
-		}
+		x := executor.New(task.ID, logger)
 		return x.Execute(ctx, task, events)
 	}
 
@@ -265,11 +254,6 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 		e.metrics.WorkflowDuration.ObserveDuration(runStart)
 	}()
 
-	taskTypeByID := make(map[string]string, len(dag.Nodes))
-	for _, node := range dag.Nodes {
-		taskTypeByID[node.Task.ID] = string(node.Task.Type)
-	}
-
 	if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowRunning, ""); err != nil {
 		e.logger.Error("failed to persist workflow running state", "workflow_id", workflowID, "error", err)
 	}
@@ -305,17 +289,6 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 			}
 			e.metrics.TasksExecuted.Inc("status", status)
 			e.metrics.TaskDuration.Observe(result.Duration.Seconds(), "status", status)
-
-			toolName := taskTypeByID[result.TaskID]
-			if toolName == "" {
-				toolName = "unknown"
-			}
-			toolResult := "error"
-			if result.Success {
-				toolResult = "ok"
-			}
-			e.metrics.ToolInvocations.Inc("tool", toolName, "result", toolResult)
-			e.metrics.ToolDuration.Observe(result.Duration.Seconds(), "tool", toolName)
 		}
 	}
 

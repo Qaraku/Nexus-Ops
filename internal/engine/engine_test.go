@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"strings"
 	"sync"
@@ -10,7 +9,6 @@ import (
 	"time"
 
 	"github.com/nexus-ops/nexus-ops/internal/config"
-	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
@@ -21,50 +19,19 @@ var testCfg = config.OrchestratorConfig{
 	SchedulerBufferSize: 100,
 }
 
-type stubTool struct{ name string }
-
-func (t stubTool) Name() string        { return t.name }
-func (t stubTool) Description() string { return "stub tool" }
-func (t stubTool) Execute(_ context.Context, input json.RawMessage) (json.RawMessage, error) {
-	// Deterministic echo.
-	return input, nil
-}
-
-type slowStubTool struct {
-	name  string
-	delay time.Duration
-}
-
-func (t slowStubTool) Name() string        { return t.name }
-func (t slowStubTool) Description() string { return "slow stub tool" }
-func (t slowStubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-	select {
-	case <-time.After(t.delay):
-		return input, nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
-
 const testWorkflow = `
 name: test-workflow
 tasks:
   - id: step1
-		type: shell
-		payload:
-			command: "uptime"
+    script: "uptime"
   - id: step2
-		type: shell
-		payload:
-			command: "uptime"
+    script: "uptime"
     depends_on: [step1]
 `
 
 func TestEngine_SubmitAndComplete(t *testing.T) {
-	reg := tools.NewRegistry()
-	reg.Register(stubTool{name: "shell"})
 	logger := slog.Default()
-	eng := New(testCfg, reg, logger)
+	eng := New(testCfg, logger)
 
 	id, err := eng.SubmitWorkflow(context.Background(), []byte(strings.ReplaceAll(testWorkflow, "\t", "  ")))
 	if err != nil {
@@ -99,11 +66,8 @@ func TestEngine_SubmitAndComplete(t *testing.T) {
 }
 
 func TestEngine_Subscribe(t *testing.T) {
-	reg := tools.NewRegistry()
-	// 使用慢速工具避免“提交后立刻完成”导致的订阅时序竞争。
-	reg.Register(slowStubTool{name: "shell", delay: 20 * time.Millisecond})
 	logger := slog.Default()
-	eng := New(testCfg, reg, logger)
+	eng := New(testCfg, logger)
 
 	id, err := eng.SubmitWorkflow(context.Background(), []byte(strings.ReplaceAll(testWorkflow, "\t", "  ")))
 	if err != nil {
@@ -135,9 +99,8 @@ func TestEngine_Subscribe(t *testing.T) {
 }
 
 func TestEngine_GetStatus_NotFound(t *testing.T) {
-	reg := tools.NewRegistry()
 	logger := slog.Default()
-	eng := New(testCfg, reg, logger)
+	eng := New(testCfg, logger)
 
 	_, err := eng.GetStatus("nonexistent")
 	if err == nil {
@@ -146,9 +109,8 @@ func TestEngine_GetStatus_NotFound(t *testing.T) {
 }
 
 func TestEngine_InvalidYAML(t *testing.T) {
-	reg := tools.NewRegistry()
 	logger := slog.Default()
-	eng := New(testCfg, reg, logger)
+	eng := New(testCfg, logger)
 
 	_, err := eng.SubmitWorkflow(context.Background(), []byte("not valid workflow"))
 	if err == nil {

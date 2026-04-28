@@ -219,32 +219,15 @@ func assertWorkflowPayload(t *testing.T, workflowYAML []byte, provider, repo, br
 	if !ok {
 		t.Fatalf("invalid task entry type in yaml: %s", string(workflowYAML))
 	}
-	payload, ok := task["payload"].(map[string]any)
+	script, ok := task["script"].(string)
 	if !ok {
-		t.Fatalf("missing payload in task: %s", string(workflowYAML))
+		t.Fatalf("missing script in task: %s", string(workflowYAML))
 	}
 
-	if got := stringify(payload["provider"]); got != provider {
-		t.Fatalf("provider = %q, want %q", got, provider)
+	if !strings.Contains(script, "webhook push accepted") {
+		t.Fatalf("script = %q, want contains %q", script, "webhook push accepted")
 	}
-	if got := stringify(payload["repository"]); got != repo {
-		t.Fatalf("repository = %q, want %q", got, repo)
+	if !strings.Contains(script, repo) {
+		t.Fatalf("script = %q, want contains repo %q", script, repo)
 	}
-	if got := stringify(payload["branch"]); got != branch {
-		t.Fatalf("branch = %q, want %q", got, branch)
-	}
-	if got := stringify(payload["commit_sha"]); got != commitSHA {
-		t.Fatalf("commit_sha = %q, want %q", got, commitSHA)
-	}
-	if got := stringify(payload["command"]); !strings.Contains(got, "webhook push accepted") {
-		t.Fatalf("command = %q, want contains %q", got, "webhook push accepted")
-	}
-}
-
-func stringify(v any) string {
-	if v == nil {
-		return ""
-	}
-	s, _ := v.(string)
-	return s
 }

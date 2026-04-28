@@ -2,7 +2,6 @@ package grpc
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
 	"net"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	pb "github.com/nexus-ops/nexus-ops/api/proto/v1"
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
-	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
@@ -28,30 +26,16 @@ const testWorkflowYAML = `
 name: grpc-test
 tasks:
   - id: step1
-		type: shell
-		payload:
-			command: "echo hello"
+    script: "echo hello"
 `
-
-type stubTool struct{ name string }
-
-func (s stubTool) Name() string { return s.name }
-
-func (s stubTool) Description() string { return "stub tool" }
-
-func (s stubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-	return json.RawMessage(`{"ok":true}`), nil
-}
 
 // startTestServer 在随机端口启动 gRPC 服务，
 // 并返回已连接客户端与清理函数。
 func startTestServer(t *testing.T) (pb.NexusEngineClient, func()) {
 	t.Helper()
 
-	reg := tools.NewRegistry()
-	reg.Register(stubTool{name: "shell"})
 	logger := slog.Default()
-	eng := engine.New(testCfg, reg, logger)
+	eng := engine.New(testCfg, logger)
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -30,24 +30,6 @@ var defaults = Config{
 		SubmitTimeout: 10 * time.Second,
 		MaxBodyBytes:  1 << 20,
 	},
-	Tools: ToolsConfig{
-		Shell: ShellToolConfig{
-			Enabled: true,
-			AllowedCommands: []string{
-				"cat", "grep", "tail", "head",
-				"df", "uptime", "ps", "free",
-			},
-			Timeout: 30 * time.Second,
-		},
-		Metrics: MetricsToolConfig{
-			PrometheusURL: "http://localhost:9090",
-			Timeout:       10 * time.Second,
-		},
-		Logs: LogsToolConfig{
-			BasePath: "/var/log",
-			MaxLines: 1000,
-		},
-	},
 }
 
 // Load 从指定路径读取 YAML 配置，

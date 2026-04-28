@@ -43,8 +43,8 @@ orchestrator:
 	}
 
 	// 未覆盖字段应保持默认值。
-	if cfg.Tools.Shell.Enabled != true {
-		t.Error("Shell.Enabled should default to true")
+	if cfg.Server.HealthPort != 8086 {
+		t.Errorf("HealthPort = %d, want 8086", cfg.Server.HealthPort)
 	}
 }
 

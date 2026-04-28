@@ -20,27 +20,6 @@ webhook:
   submit_timeout: "10s"
   max_body_bytes: 1048576
 
-tools:
-  shell:
-    enabled: true
-    # shell 执行器仅允许以下命令。
-    allowed_commands:
-      - "cat"
-      - "grep"
-      - "tail"
-      - "head"
-      - "df"
-      - "uptime"
-      - "ps"
-      - "free"
-    timeout: "30s"
-  metrics:
-    prometheus_url: "http://localhost:9090"
-    timeout: "10s"
-  logs:
-    base_path: "/var/log"
-    max_lines: 1000
-
 rate_limit:
   rate: 100         # 每秒补充 token 数
   burst: 200        # 桶最大容量（突发上限）

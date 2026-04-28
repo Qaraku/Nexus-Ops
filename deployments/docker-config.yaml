@@ -12,23 +12,3 @@ orchestrator:
   max_concurrent_tasks: 10
   workflow_timeout: "5m"
   scheduler_buffer_size: 100
-
-tools:
-  shell:
-    enabled: true
-    allowed_commands:
-      - "cat"
-      - "grep"
-      - "tail"
-      - "head"
-      - "df"
-      - "uptime"
-      - "ps"
-      - "free"
-    timeout: "30s"
-  metrics:
-    prometheus_url: "http://prometheus:9090"
-    timeout: "10s"
-  logs:
-    base_path: "/var/log"
-    max_lines: 1000

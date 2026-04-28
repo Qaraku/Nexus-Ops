@@ -24,10 +24,6 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/repository"
 	repoinmemory "github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
 	repomysql "github.com/nexus-ops/nexus-ops/internal/repository/mysql"
-	"github.com/nexus-ops/nexus-ops/internal/tools"
-	"github.com/nexus-ops/nexus-ops/internal/tools/loganalyzer"
-	"github.com/nexus-ops/nexus-ops/internal/tools/metrics"
-	"github.com/nexus-ops/nexus-ops/internal/tools/shell"
 	grpctransport "github.com/nexus-ops/nexus-ops/internal/transport/grpc"
 	httpwebhook "github.com/nexus-ops/nexus-ops/internal/transport/http/webhook"
 	"github.com/nexus-ops/nexus-ops/internal/transport/ws"
@@ -67,18 +63,7 @@ func main() {
 		"max_tasks", cfg.Orchestrator.MaxConcurrentTasks,
 	)
 
-	// --- 3. 初始化工具注册表 ---
-	registry := tools.NewRegistry()
-
-	if cfg.Tools.Shell.Enabled {
-		registry.Register(shell.New(cfg.Tools.Shell.AllowedCommands, cfg.Tools.Shell.Timeout))
-	}
-	registry.Register(loganalyzer.New(cfg.Tools.Logs.BasePath, cfg.Tools.Logs.MaxLines))
-	registry.Register(metrics.New())
-
-logger.Info("tool registry initialized", "tools", registry.List())
-
-	// --- 5. 初始化可观测性指标 ---
+	// --- 4. 初始化可观测性指标 ---
 	engineMetrics := observability.NewEngineMetrics()
 	logger.Info("observability metrics registered")
 
@@ -114,8 +99,8 @@ logger.Info("tool registry initialized", "tools", registry.List())
 		logger.Warn("NEXUSOPS_MYSQL_DSN is not set, using in-memory workflow store (development only)")
 	}
 
-	// --- 6. 初始化引擎 ---
-	eng := engine.NewWithStore(cfg.Orchestrator, registry, logger, stateStore)
+	// --- 5. 初始化引擎 ---
+	eng := engine.NewWithStore(cfg.Orchestrator, logger, stateStore)
 	eng.SetMetrics(engineMetrics)
 
 	// --- 6a. 初始化工具执行熔断器 ---

@@ -1,11 +1,7 @@
 package integration
 
-// These tests start a real gRPC server on a random port with the full
-// engine stack wired in and interact through the generated protobuf client.
-
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -16,23 +12,18 @@ import (
 	pb "github.com/nexus-ops/nexus-ops/api/proto/v1"
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
-	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 )
 
-// testEnv holds the full stack needed for an integration test.
 type testEnv struct {
 	client  pb.NexusEngineClient
 	conn    *grpc.ClientConn
 	grpcSrv *grpc.Server
 }
 
-// newTestEnv starts a full gRPC server with engine, orchestrator, and
-// tool registry on a random port. Returns a connected client and
-// cleanup function.
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 
@@ -42,12 +33,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		TaskTimeout:         5 * time.Second,
 		SchedulerBufferSize: 100,
 	}
-	reg := tools.NewRegistry()
-	reg.Register(stubTool{name: "shell"})
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	eng := engine.New(cfg, reg, logger)
+	eng := engine.New(cfg, logger)
 
-	// Start the gRPC server on the allocated listener.
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listen: %v", err)
@@ -80,9 +68,6 @@ func newTestEnv(t *testing.T) *testEnv {
 	return env
 }
 
-// testHandler wraps the engine into a handler implementing NexusEngineServer.
-// This duplicates the internal handler logic so the integration test package
-// can register it directly without importing unexported symbols.
 type testHandler struct {
 	pb.UnimplementedNexusEngineServer
 	engine *engine.Engine
@@ -153,41 +138,16 @@ func (h *testHandler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.Serv
 	return nil
 }
 
-type stubTool struct{ name string }
-
-func (s stubTool) Name() string { return s.name }
-
-func (s stubTool) Description() string { return "stub tool" }
-
-func (s stubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-	// Tiny delay to reduce event-streaming race flakiness.
-	select {
-	case <-time.After(10 * time.Millisecond):
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return json.RawMessage(`{"ok":true}`), nil
-}
-
-// =================================================================
-// Test: Full Workflow Lifecycle (submit -> poll -> completed)
-// =================================================================
-
 func TestIntegration_WorkflowLifecycle(t *testing.T) {
 	env := newTestEnv(t)
 
-	// 1. Submit a two-task sequential workflow.
 	yaml := `
 name: integration-lifecycle
 tasks:
   - id: analyze
-		type: shell
-		payload:
-			command: "echo analyze"
+    script: "echo analyze"
   - id: report
-		type: shell
-		payload:
-			command: "echo report"
+    script: "echo report"
     depends_on: [analyze]
 `
 	resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
@@ -205,7 +165,6 @@ tasks:
 
 	wfID := resp.GetWorkflowId()
 
-	// 2. Poll until the workflow reaches a terminal state.
 	deadline := time.After(8 * time.Second)
 	var finalStatus string
 	for {
@@ -231,31 +190,19 @@ tasks:
 	}
 }
 
-// =================================================================
-// Test: Event Streaming (submit -> stream -> collect events)
-// =================================================================
-
 func TestIntegration_StreamEvents(t *testing.T) {
 	env := newTestEnv(t)
 
-	// Use a three-step sequential workflow so it doesn't complete
-	// before we can open the stream.
 	yaml := `
 name: integration-stream
 tasks:
   - id: step1
-		type: shell
-		payload:
-			command: "echo step1"
+    script: "echo step1"
   - id: step2
-		type: shell
-		payload:
-			command: "echo step2"
+    script: "echo step2"
     depends_on: [step1]
   - id: step3
-		type: shell
-		payload:
-			command: "echo step3"
+    script: "echo step3"
     depends_on: [step2]
 `
 	resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
@@ -265,7 +212,6 @@ tasks:
 		t.Fatalf("SubmitWorkflow: %v", err)
 	}
 
-	// Open a server-streaming connection to receive events.
 	stream, err := env.client.StreamEvents(context.Background(), &pb.StreamEventsRequest{
 		WorkflowId: resp.GetWorkflowId(),
 	})
@@ -277,19 +223,15 @@ tasks:
 	for {
 		ev, err := stream.Recv()
 		if err != nil {
-			break // stream closed on workflow completion
+			break
 		}
 		events = append(events, ev)
 	}
 
-	// With 3 sequential tasks, the engine emits multiple events per task.
-	// If the workflow completed before streaming started, we still
-	// get 0 events which is acceptable in that race scenario.
 	if len(events) == 0 {
 		t.Skip("workflow completed before stream opened; no events captured")
 	}
 
-	// Verify event structure for any captured events.
 	for _, ev := range events {
 		if ev.GetTaskId() == "" {
 			t.Error("event has empty task_id")
@@ -303,29 +245,18 @@ tasks:
 	}
 }
 
-// =================================================================
-// Test: Parallel DAG Execution (fan-out tasks complete concurrently)
-// =================================================================
-
 func TestIntegration_ParallelDAG(t *testing.T) {
 	env := newTestEnv(t)
 
-	// Three independent tasks (no depends_on) should run in parallel.
 	yaml := `
 name: parallel-dag
 tasks:
   - id: check-cpu
-		type: shell
-		payload:
-			command: "echo cpu"
+    script: "echo cpu"
   - id: check-mem
-		type: shell
-		payload:
-			command: "echo mem"
+    script: "echo mem"
   - id: check-disk
-		type: shell
-		payload:
-			command: "echo disk"
+    script: "echo disk"
 `
 	resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
 		WorkflowYaml: strings.ReplaceAll(yaml, "\t", "  "),
@@ -343,7 +274,7 @@ tasks:
 			t.Fatalf("GetWorkflowStatus: %v", err)
 		}
 		if st.GetStatus() == "COMPLETED" {
-			return // success
+			return
 		}
 		if st.GetStatus() == "FAILED" {
 			t.Fatal("parallel workflow failed")
@@ -356,10 +287,6 @@ tasks:
 	}
 }
 
-// =================================================================
-// Test: Diamond DAG (A -> B,C -> D) preserves dependency ordering
-// =================================================================
-
 func TestIntegration_DiamondDAG(t *testing.T) {
 	env := newTestEnv(t)
 
@@ -367,23 +294,15 @@ func TestIntegration_DiamondDAG(t *testing.T) {
 name: diamond-dag
 tasks:
   - id: gather
-		type: shell
-		payload:
-			command: "echo gather"
+    script: "echo gather"
   - id: analyze-a
-		type: shell
-		payload:
-			command: "echo analyze-a"
+    script: "echo analyze-a"
     depends_on: [gather]
   - id: analyze-b
-		type: shell
-		payload:
-			command: "echo analyze-b"
+    script: "echo analyze-b"
     depends_on: [gather]
   - id: merge
-		type: shell
-		payload:
-			command: "echo merge"
+    script: "echo merge"
     depends_on: [analyze-a, analyze-b]
 `
 	resp, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
@@ -415,14 +334,9 @@ tasks:
 	}
 }
 
-// =================================================================
-// Test: gRPC Error Handling (invalid requests, missing workflow)
-// =================================================================
-
 func TestIntegration_ErrorHandling(t *testing.T) {
 	env := newTestEnv(t)
 
-	// Empty YAML -> InvalidArgument.
 	_, err := env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
 		WorkflowYaml: "",
 	})
@@ -433,7 +347,6 @@ func TestIntegration_ErrorHandling(t *testing.T) {
 		t.Fatalf("expected InvalidArgument, got %s", c)
 	}
 
-	// Malformed YAML -> Internal (parse failure).
 	_, err = env.client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
 		WorkflowYaml: "this is not valid\n  yaml: [broken",
 	})
@@ -441,7 +354,6 @@ func TestIntegration_ErrorHandling(t *testing.T) {
 		t.Fatal("expected error for malformed YAML")
 	}
 
-	// Get status for nonexistent workflow -> NotFound.
 	_, err = env.client.GetWorkflowStatus(context.Background(), &pb.GetWorkflowStatusRequest{
 		WorkflowId: "nonexistent-wf",
 	})
@@ -452,7 +364,6 @@ func TestIntegration_ErrorHandling(t *testing.T) {
 		t.Fatalf("expected NotFound, got %s", c)
 	}
 
-	// Stream events for nonexistent workflow -> NotFound.
 	stream, err := env.client.StreamEvents(context.Background(), &pb.StreamEventsRequest{
 		WorkflowId: "nonexistent-wf",
 	})
@@ -468,10 +379,6 @@ func TestIntegration_ErrorHandling(t *testing.T) {
 	}
 }
 
-// =================================================================
-// Test: Multiple Concurrent Workflows
-// =================================================================
-
 func TestIntegration_ConcurrentWorkflows(t *testing.T) {
 	env := newTestEnv(t)
 
@@ -479,9 +386,7 @@ func TestIntegration_ConcurrentWorkflows(t *testing.T) {
 name: concurrent-workflow
 tasks:
   - id: step1
-		type: shell
-		payload:
-			command: "echo concurrent"
+    script: "echo concurrent"
 `
 	const n = 5
 	ids := make([]string, n)
@@ -495,7 +400,6 @@ tasks:
 		ids[i] = resp.GetWorkflowId()
 	}
 
-	// Wait for all to complete.
 	deadline := time.After(10 * time.Second)
 	for _, id := range ids {
 		for {

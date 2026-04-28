@@ -13,7 +13,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
-	"github.com/nexus-ops/nexus-ops/internal/tools"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
@@ -28,33 +27,13 @@ const testWorkflowYAML = `
 name: ws-test
 tasks:
   - id: ws-task
-    type: shell
-    payload:
-      command: "echo ws"
+    script: "echo ws"
 `
-
-type stubTool struct{ name string }
-
-func (s stubTool) Name() string { return s.name }
-
-func (s stubTool) Description() string { return "stub tool" }
-
-func (s stubTool) Execute(ctx context.Context, input json.RawMessage) (json.RawMessage, error) {
-	select {
-	case <-time.After(10 * time.Millisecond):
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-	return json.RawMessage(`{"ok":true}`), nil
-}
 
 func setupTestGateway(t *testing.T) (*Gateway, *engine.Engine) {
 	t.Helper()
-	// 仅注册 shell 桩工具，聚焦网关行为，不引入工具执行复杂性。
-	reg := tools.NewRegistry()
-	reg.Register(stubTool{name: "shell"})
 	logger := slog.Default()
-	eng := engine.New(testCfg, reg, logger)
+	eng := engine.New(testCfg, logger)
 	gw := NewGateway(eng, logger)
 	return gw, eng
 }
