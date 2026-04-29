@@ -23,6 +23,8 @@ import (
 
 var errStateStoreNotConfigured = errors.New("engine: repository store is not configured")
 
+const maxWorkflowYAMLBytes = 1 << 20 // 1MB 硬上限，防御超大 YAML 攻击
+
 // WorkflowState 表示工作流执行状态的快照视图。
 type WorkflowState struct {
 	ID      string
@@ -102,6 +104,10 @@ func (e *Engine) SetMetrics(metrics *observability.EngineMetrics) {
 func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, error) {
 	if e.stateStore == nil {
 		return "", errStateStoreNotConfigured
+	}
+
+	if len(yamlData) > maxWorkflowYAMLBytes {
+		return "", fmt.Errorf("engine: workflow YAML exceeds size limit of %d bytes", maxWorkflowYAMLBytes)
 	}
 
 	dag, err := orchestrator.ParseWorkflow(yamlData)
