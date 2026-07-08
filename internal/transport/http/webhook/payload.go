@@ -155,9 +155,6 @@ func parseGitLabPush(body []byte) (PushEvent, error) {
 }
 
 // BuildWorkflowYAML 将 PushEvent 转换为可提交给引擎的 Workflow YAML。
-//
-// 版本历史:
-//   2026-04-28 — type/payload 改为 script 字段。
 func BuildWorkflowYAML(event PushEvent) ([]byte, error) {
 	if strings.TrimSpace(event.Repository) == "" {
 		return nil, errors.New("webhook: repository is required")

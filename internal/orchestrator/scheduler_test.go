@@ -57,18 +57,12 @@ func TestScheduler_LinearWorkflow(t *testing.T) {
 name: linear
 tasks:
   - id: step1
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: step2
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [step1]
   - id: step3
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [step2]
 `
 	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
@@ -102,17 +96,11 @@ func TestScheduler_ParallelFanOut(t *testing.T) {
 name: parallel
 tasks:
   - id: a
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: b
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: c
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
 `
 	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
 	if err != nil {
@@ -160,25 +148,15 @@ func TestScheduler_Backpressure(t *testing.T) {
 name: backpressure
 tasks:
   - id: t1
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: t2
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: t3
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: t4
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: t5
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
 `
 	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
 	if err != nil {
@@ -224,9 +202,7 @@ func TestScheduler_EventStreaming(t *testing.T) {
 name: events-test
 tasks:
   - id: task1
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
 `
 	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
 	if err != nil {
@@ -268,9 +244,7 @@ func TestScheduler_TaskTimeoutOverride(t *testing.T) {
 name: timeout-override
 tasks:
   - id: slow
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
     timeout: "20ms"
 `
 	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))
@@ -308,23 +282,15 @@ func TestScheduler_DiamondDependency(t *testing.T) {
 name: diamond
 tasks:
   - id: a
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: b
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [a]
   - id: c
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [a]
   - id: d
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [b, c]
 `
 	dag, err := ParseWorkflow(normalizeWorkflowYAML(yaml))

@@ -11,9 +11,7 @@ func BenchmarkParseWorkflow_SingleTask(b *testing.B) {
 name: bench
 tasks:
   - id: task1
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
 `)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -30,23 +28,15 @@ func BenchmarkParseWorkflow_DiamondDAG(b *testing.B) {
 name: diamond
 tasks:
   - id: root
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: left
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
     depends_on: [root]
   - id: right
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
     depends_on: [root]
   - id: sink
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
     depends_on: [left, right]
 `)
 	b.ResetTimer()
@@ -64,45 +54,25 @@ func BenchmarkParseWorkflow_WideDAG(b *testing.B) {
 name: wide
 tasks:
   - id: t0
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t1
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t2
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t3
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t4
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t5
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t6
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t7
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t8
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: t9
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
 `)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -119,26 +89,16 @@ func BenchmarkDAG_Ready(b *testing.B) {
 name: ready-bench
 tasks:
   - id: a
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: b
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: c
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: d
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
     depends_on: [a, b]
   - id: e
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
     depends_on: [c]
 `)
 	dag, err := ParseWorkflow(yaml)

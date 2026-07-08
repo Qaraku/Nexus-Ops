@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -9,13 +10,9 @@ import (
 
 // TaskDef 是工作流中单个任务的用户侧定义。
 // 它由 gRPC 提交的工作流 YAML 解析得到。
-//
-// 版本历史:
-//   2026-04-28 — 移除 Type/Payload 字段，新增 Script 字符串字段，
-//                统一为 "直接执行 shell 脚本" 的极简模型。
 type TaskDef struct {
 	ID        string         `yaml:"id"`
-	Script    string         `yaml:"script"`                // 要执行的 shell 命令
+	Script    string         `yaml:"script"`               // 要执行的 shell 命令
 	Timeout   *time.Duration `yaml:"timeout,omitempty"`    // 可选的任务级超时覆盖
 	DependsOn []string       `yaml:"depends_on,omitempty"` // 必须先完成的上游任务 ID
 }
@@ -56,6 +53,9 @@ func ParseWorkflow(yamlData []byte) (*DAG, error) {
 	for _, t := range def.Tasks {
 		if t.ID == "" {
 			return nil, fmt.Errorf("orchestrator: task missing id")
+		}
+		if strings.TrimSpace(t.Script) == "" {
+			return nil, fmt.Errorf("orchestrator: task %q missing script", t.ID)
 		}
 		if t.Timeout != nil && *t.Timeout <= 0 {
 			return nil, fmt.Errorf("orchestrator: task %q has invalid timeout %s", t.ID, t.Timeout.String())

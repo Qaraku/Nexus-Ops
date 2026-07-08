@@ -12,18 +12,12 @@ func TestParseWorkflow_LinearChain(t *testing.T) {
 name: linear-test
 tasks:
   - id: task-a
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: task-b
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [task-a]
   - id: task-c
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [task-b]
 `
 	dag, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
@@ -75,23 +69,15 @@ func TestParseWorkflow_FanOutFanIn(t *testing.T) {
 name: diamond
 tasks:
   - id: a
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: b
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [a]
   - id: c
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [a]
   - id: d
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [b, c]
 `
 	dag, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
@@ -129,19 +115,13 @@ func TestParseWorkflow_CycleDetected(t *testing.T) {
 name: cyclic
 tasks:
   - id: x
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [z]
   - id: y
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [x]
   - id: z
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [y]
 `
 	_, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
@@ -155,17 +135,25 @@ func TestParseWorkflow_DuplicateID(t *testing.T) {
 name: dup
 tasks:
   - id: a
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
   - id: a
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
 `
 	_, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))
 	if err == nil {
 		t.Fatal("expected duplicate ID error, got nil")
+	}
+}
+
+func TestParseWorkflow_MissingScript(t *testing.T) {
+	yaml := `
+name: missing-script
+tasks:
+  - id: a
+`
+	_, err := ParseWorkflow([]byte(yaml))
+	if err == nil {
+		t.Fatal("expected missing script error, got nil")
 	}
 }
 
@@ -174,9 +162,7 @@ func TestParseWorkflow_UnknownDependency(t *testing.T) {
 name: bad-dep
 tasks:
   - id: a
-		type: shell
-		payload:
-			command: "uptime"
+		script: "uptime"
     depends_on: [nonexistent]
 `
 	_, err := ParseWorkflow([]byte(strings.ReplaceAll(yaml, "\t", "  ")))

@@ -2,7 +2,7 @@
 
 面向 DevOps/SRE 的确定性工作流与任务执行引擎。
 
-Nexus-Ops 用于执行用户定义的 DAG 工作流。每个任务都有明确类型（例如 `shell`、`log_analyzer`、`metrics`），系统通过并发上限控制与确定性路由完成调度和执行。
+Nexus-Ops 用于执行用户定义的 DAG 工作流。每个任务统一通过 `bash -c` 沙盒执行，安全策略由 executor 的 Hook 责任链实现。系统通过并发上限控制与拓扑排序完成调度。
 
 系统对外提供：
 - gRPC 控制面接口：提交工作流、查询状态、订阅事件
@@ -24,18 +24,16 @@ Nexus-Ops 通过“可声明、可调度、可观测、可治理”的工作流�
 
 - 基于 DAG 的工作流执行与依赖校验
 - 有界并发调度（`orchestrator.max_concurrent_tasks`）
-- 确定性任务执行（`TaskDef.type` -> 具体工具）
+- 统一 Bash 沙盒执行（`TaskDef.script`，通过 `bash -c` 运行）
 - 实时事件流（gRPC 服务端流 + WebSocket）
 - 工作流级与任务级超时传播（`context.Context`）
-- 可插拔工具注册表（`shell`、`log_analyzer`、`metrics`）
+- Hook 责任链安全拦截（白名单、注入检测，可插拔扩展）
 - 执行链路熔断与入口限流
 
 ## 架构说明
 
-完整架构图见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
-
 ```text
-客户端（gRPC/WS） -> 传输层 -> 引擎 -> 编排器/调度器 -> 执行器 -> 工具
+客户端（gRPC/WS） -> 传输层 -> 引擎 -> 编排器/调度器 -> 执行器（bash -c 沙盒）
 ```
 
 ## 本地运行（服务端 + CLI）
@@ -63,20 +61,14 @@ make build
 ```yaml
 name: demo-dag
 tasks:
-      - id: step-up
-            type: shell
-            payload:
-                  command: "uptime"
-      - id: step-df
-            type: shell
-            payload:
-                  command: "df -h"
-            depends_on: [step-up]
-      - id: step-ps
-            type: shell
-            payload:
-                  command: "ps"
-            depends_on: [step-df]
+  - id: step-up
+    script: "uptime"
+  - id: step-df
+    script: "df -h"
+    depends_on: [step-up]
+  - id: step-ps
+    script: "ps"
+    depends_on: [step-df]
 ```
 
 提交与查询：
@@ -100,7 +92,7 @@ curl -sS http://localhost:8086/metrics | head
 执行命令：
 
 ```bash
-go test -v ./test/integration
+go test -mod=vendor -v ./test/integration
 ```
 
 关键端到端验证：
@@ -116,7 +108,7 @@ go test -v ./test/integration
 
 | 组件 | 技术 |
 |------|------|
-| 语言 | Go 1.22+ |
+| 语言 | Go 1.25 |
 | RPC | gRPC + Protocol Buffers 3 |
 | 实时通道 | gorilla/websocket |
 | 配置 | YAML（`gopkg.in/yaml.v3`） |
@@ -133,13 +125,14 @@ nexus-ops/
 ├── internal/
 │   ├── engine/          # 工作流生命周期与事件扇出
 │   ├── orchestrator/    # DAG 与调度器
-│   ├── executor/        # 确定性任务执行器
+│   ├── executor/        # Bash 命令沙盒（Hook 链安全拦截）
 │   ├── transport/       # gRPC、WebSocket、Webhook 接入
-│   ├── tools/           # 工具接口与实现
-│   └── config/          # 配置加载与校验
+│   ├── repository/      # 状态持久化（MySQL/InMemory，乐观锁）
+│   ├── observability/   # 手写 Prometheus 指标
+│   ├── config/          # 配置加载与校验
+│   └── middleware/      # gRPC 拦截器（限流、request-id）
 ├── api/proto/           # Protobuf 服务定义
-├── test/integration/    # 端到端集成测试
-└── docs/                # 架构与生产文档
+└── test/integration/    # 端到端集成测试
 ```
 
 ## 许可证

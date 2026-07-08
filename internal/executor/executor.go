@@ -3,11 +3,6 @@
 // CmdExecutor 通过 Linux 进程组隔离、异步管道 I/O、责任链 Hook 模式，
 // 为工作流引擎提供高可用的底层 Bash 执行沙盒。
 // 设计目标：杜绝孤儿进程、实时流式输出、插件化安全策略。
-// 零 AI 依赖，零 Agent 概念——纯粹的 OS 层命令执行器。
-//
-// 版本历史:
-//   2026-04-28 — 架构精简: 移除 TaskExecutor + tools.Registry 类型路由,
-//                统一为 CmdExecutor 直接执行 task.Script 字符串。
 package executor
 
 import (
@@ -37,9 +32,10 @@ type Executor interface {
 // 错误信息将作为 TaskResult.Error 回传给调度器。
 //
 // 设计意图（责任链模式 / Chain of Responsibility）:
-//   将白名单校验、注入检测、资源限制等安全策略从 Execute 主逻辑中剥离。
-//   新增安全规则只需实现 Hook 签名并 Use() 注册，零侵入原有执行流，
-//   严格满足开闭原则（OCP）。
+//
+//	将白名单校验、注入检测、资源限制等安全策略从 Execute 主逻辑中剥离。
+//	新增安全规则只需实现 Hook 签名并 Use() 注册，零侵入原有执行流，
+//	严格满足开闭原则（OCP）。
 type Hook func(ctx context.Context, cmd string) error
 
 // CmdExecutor 是面向 DevOps 工作流的流式 Bash 命令沙盒。
@@ -53,9 +49,6 @@ type CmdExecutor struct {
 // New 创建流式命令执行器。
 // id 通常设为任务 ID，用于日志关联与链路追踪。
 // logger 为 nil 时回退到 slog.Default()。
-//
-// 版本历史:
-//   2026-04-28 — 重命名自 NewCmdExecutor，成为唯一构造函数。
 func New(id string, logger *slog.Logger) *CmdExecutor {
 	if logger == nil {
 		logger = slog.Default()
@@ -75,36 +68,34 @@ func (e *CmdExecutor) Use(h Hook) {
 // Execute 流式执行 Bash 命令，实时回传 stdout/stderr 事件。
 //
 // 入参:
-//   task.Script — 要执行的 shell 命令字符串（必填）
+//
+//	task.Script — 要执行的 shell 命令字符串（必填）
 //
 // === 底层原理与设计考量 ===
 //
-// 1. 进程组隔离（Process Group，Linux kernel feature）
-//    SysProcAttr.Setpgid=true 使子进程及其 fork 后代共享同一进程组，
-//    PGID == 子进程 PID。销毁时 syscall.Kill(-pgid, SIGKILL) 利用
-//    负 PID 语义向整棵进程树广播信号，内核级原子清理。
-//    对比逐进程 kill：后者无法保证清理顺序，孤儿进程可能被 init(PID 1)
-//    接管后继续运行。进程组级 kill 是 Linux 上杜绝孤儿进程的唯一可靠手段。
+//  1. 进程组隔离（Process Group，Linux kernel feature）
+//     SysProcAttr.Setpgid=true 使子进程及其 fork 后代共享同一进程组，
+//     PGID == 子进程 PID。销毁时 syscall.Kill(-pgid, SIGKILL) 利用
+//     负 PID 语义向整棵进程树广播信号，内核级原子清理。
+//     对比逐进程 kill：后者无法保证清理顺序，孤儿进程可能被 init(PID 1)
+//     接管后继续运行。进程组级 kill 是 Linux 上杜绝孤儿进程的唯一可靠手段。
 //
-// 2. 异步管道 I/O（Streaming via Pipe）
-//    cmd.StdoutPipe/StderrPipe 创建 OS 管道，pipe reader 在独立 goroutine
-//    中以 bufio.Scanner 逐行消费。每行封装为 ExecutionEvent 实时写入
-//    events 通道（非阻塞 select，消费者慢时丢弃事件优先保证执行活性）。
-//    管道是 OS 级 FIFO：子进程 write(2) → 内核 pipe buffer → reader read(2)，
-//    当 reader 消费慢于 writer 时，内核 pipe buffer 填满后自动阻塞 write(2)，
-//    形成从终端到 OS 的无额外组件参与的天然背压。
+//  2. 异步管道 I/O（Streaming via Pipe）
+//     cmd.StdoutPipe/StderrPipe 创建 OS 管道，pipe reader 在独立 goroutine
+//     中以 bufio.Scanner 逐行消费。每行封装为 ExecutionEvent 实时写入
+//     events 通道（非阻塞 select，消费者慢时丢弃事件优先保证执行活性）。
+//     管道是 OS 级 FIFO：子进程 write(2) → 内核 pipe buffer → reader read(2)，
+//     当 reader 消费慢于 writer 时，内核 pipe buffer 填满后自动阻塞 write(2)，
+//     形成从终端到 OS 的无额外组件参与的天然背压。
 //
-// 3. 责任链 Hook（Chain of Responsibility）
-//    在 exec.Start 前遍历所有 Hook，任一返回 error 即中止执行。
-//    这比 if-else 或 switch 分支更灵活的在于：安全策略是完全可插拔的——
-//    新增/删除/重排 Hook 不触及 Execute 方法本体。
+//  3. 责任链 Hook（Chain of Responsibility）
+//     在 exec.Start 前遍历所有 Hook，任一返回 error 即中止执行。
+//     这比 if-else 或 switch 分支更灵活的在于：安全策略是完全可插拔的——
+//     新增/删除/重排 Hook 不触及 Execute 方法本体。
 //
-// 4. Context 级联取消
-//    父 ctx 取消/超时时 kill(-pgid, SIGKILL) → cmd.Wait() 回收内核资源
-//    → wg.Wait() 排空管道残留行 → 返回超时错误。
-//
-// 版本历史:
-//   2026-04-28 — task.Payload["command"] 改为 task.Script。
+//  4. Context 级联取消
+//     父 ctx 取消/超时时 kill(-pgid, SIGKILL) → cmd.Wait() 回收内核资源
+//     → wg.Wait() 排空管道残留行 → 返回超时错误。
 func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
 	t0 := time.Now()
 	tid := task.ID

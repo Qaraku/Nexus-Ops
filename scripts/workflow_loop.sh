@@ -103,18 +103,12 @@ if [[ -z "$WORKFLOW_FILE" ]]; then
 name: loop-workflow
 tasks:
   - id: step-up
-    type: shell
-    payload:
-      command: "uptime"
+    script: "uptime"
   - id: step-df
-    type: shell
-    payload:
-      command: "df -h"
+    script: "df -h"
     depends_on: [step-up]
   - id: step-ps
-    type: shell
-    payload:
-      command: "ps"
+    script: "ps"
     depends_on: [step-df]
 YAML
   WORKFLOW_FILE="$TMP_WORKFLOW"

@@ -13,7 +13,6 @@ nexus-cli
 # Output of the go coverage tool
 *.out
 coverage.html
-
 # Go workspace file
 go.work
 
@@ -41,3 +40,8 @@ tmp/
 
 # Docker
 docker-compose.override.yaml
+
+.local/
+.claude/
+.sisyphus/
+CLAUDE.md
