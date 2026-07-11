@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -31,14 +32,14 @@ const (
 	queryCreateWorkflow = `
 INSERT INTO workflows (
 	workflow_id, status, error_message, version,
-	submitted_at, started_at, finished_at,
+	submitted_at, started_at, finished_at, deadline_at,
 	created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	querySelectWorkflowByID = `
 SELECT
 	workflow_id, status, error_message, version,
-	submitted_at, started_at, finished_at,
+	submitted_at, started_at, finished_at, deadline_at,
 	created_at, updated_at
 FROM workflows
 WHERE workflow_id = ?`
@@ -46,7 +47,7 @@ WHERE workflow_id = ?`
 	queryListWorkflows = `
 SELECT
 	workflow_id, status, error_message, version,
-	submitted_at, started_at, finished_at,
+	submitted_at, started_at, finished_at, deadline_at,
 	created_at, updated_at
 FROM workflows
 ORDER BY submitted_at DESC, workflow_id DESC
@@ -72,9 +73,10 @@ SELECT 1 FROM workflows WHERE workflow_id = ?`
 INSERT INTO workflow_tasks (
 	workflow_id, task_id, status, current_step,
 	output, error_message, version,
-	started_at, finished_at,
+	started_at, finished_at, next_run_at, next_attempt_number,
+	retry_failure_kind, retry_delay_ns,
 	created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON DUPLICATE KEY UPDATE
 	status = VALUES(status),
 	current_step = VALUES(current_step),
@@ -82,6 +84,10 @@ ON DUPLICATE KEY UPDATE
 	error_message = VALUES(error_message),
 	started_at = COALESCE(workflow_tasks.started_at, VALUES(started_at)),
 	finished_at = VALUES(finished_at),
+	next_run_at = VALUES(next_run_at),
+	next_attempt_number = VALUES(next_attempt_number),
+	retry_failure_kind = VALUES(retry_failure_kind),
+	retry_delay_ns = VALUES(retry_delay_ns),
 	version = workflow_tasks.version + 1,
 	updated_at = VALUES(updated_at)`
 
@@ -89,7 +95,8 @@ ON DUPLICATE KEY UPDATE
 SELECT
 	workflow_id, task_id, status, current_step,
 	output, error_message, version,
-	started_at, finished_at,
+	started_at, finished_at, next_run_at, next_attempt_number,
+	retry_failure_kind, retry_delay_ns,
 	created_at, updated_at
 FROM workflow_tasks
 WHERE workflow_id = ? AND task_id = ?`
@@ -104,6 +111,10 @@ SET
 	error_message = ?,
 	started_at = CASE WHEN ? IS NULL THEN started_at ELSE ? END,
 	finished_at = CASE WHEN ? IS NULL THEN finished_at ELSE ? END,
+	next_run_at = ?,
+	next_attempt_number = ?,
+	retry_failure_kind = ?,
+	retry_delay_ns = ?,
 	version = version + 1,
 	updated_at = ?
 WHERE workflow_id = ? AND task_id = ? AND version = ?`
@@ -113,15 +124,16 @@ SELECT 1 FROM workflow_tasks WHERE workflow_id = ? AND task_id = ?`
 
 	queryCreateTaskLog = `
 INSERT INTO workflow_task_logs (
-	workflow_id, task_id, step, content, tool_call,
+	workflow_id, task_id, attempt_id, step, content, tool_call,
 	occurred_at, created_at
-) VALUES (?, ?, ?, ?, ?, ?, ?)`
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 
 	querySelectWorkflowTasks = `
 SELECT
 	workflow_id, task_id, status, current_step,
 	output, error_message, version,
-	started_at, finished_at,
+	started_at, finished_at, next_run_at, next_attempt_number,
+	retry_failure_kind, retry_delay_ns,
 	created_at, updated_at
 FROM workflow_tasks
 WHERE workflow_id = ?
@@ -129,12 +141,124 @@ ORDER BY task_id ASC`
 
 	queryListTaskLogs = `
 SELECT
-	id, workflow_id, task_id, step, content, tool_call,
+	id, workflow_id, task_id, attempt_id, step, content, tool_call,
 	occurred_at, created_at
 FROM workflow_task_logs
 WHERE workflow_id = ?
 ORDER BY occurred_at ASC, id ASC
 LIMIT ?`
+
+	queryCreateWorkflowDefinition = `
+INSERT INTO workflow_definitions (
+	workflow_id, definition_hash, source_yaml, created_at
+) VALUES (?, ?, ?, ?)`
+
+	queryCreateWorkflowTaskDefinition = `
+INSERT INTO workflow_task_definitions (
+	workflow_id, task_id, script, executor, image, timeout_ns,
+	retry_max_attempts, retry_initial_backoff_ns, retry_max_backoff_ns,
+	retry_multiplier, retry_jitter, retry_on_json, retry_exit_codes_json
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+	queryCreateWorkflowTaskDependency = `
+INSERT INTO workflow_task_dependencies (
+	workflow_id, task_id, depends_on_task_id
+) VALUES (?, ?, ?)`
+
+	querySelectWorkflowDefinition = `
+SELECT workflow_id, definition_hash, source_yaml, created_at
+FROM workflow_definitions
+WHERE workflow_id = ?`
+
+	querySelectWorkflowTaskDefinitions = `
+SELECT workflow_id, task_id, script, executor, image, timeout_ns,
+	retry_max_attempts, retry_initial_backoff_ns, retry_max_backoff_ns,
+	retry_multiplier, retry_jitter, retry_on_json, retry_exit_codes_json
+FROM workflow_task_definitions
+WHERE workflow_id = ?
+ORDER BY task_id ASC`
+
+	querySelectWorkflowTaskDependencies = `
+SELECT task_id, depends_on_task_id
+FROM workflow_task_dependencies
+WHERE workflow_id = ?
+ORDER BY task_id ASC, depends_on_task_id ASC`
+
+	queryCreateTaskAttempt = `
+INSERT INTO workflow_task_attempts (
+	attempt_id, workflow_id, task_id, attempt_number,
+	status, failure_kind, error_summary, output,
+	exit_code, exit_signal, engine_instance_id, log_reference,
+	version, created_at, started_at, finished_at,
+	recovered_at, recovery_reason, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+
+	querySelectTaskAttemptByID = `
+SELECT
+	attempt_id, workflow_id, task_id, attempt_number,
+	status, failure_kind, error_summary, output,
+	exit_code, exit_signal, engine_instance_id, log_reference,
+	version, created_at, started_at, finished_at,
+	recovered_at, recovery_reason, updated_at
+FROM workflow_task_attempts
+WHERE attempt_id = ?`
+
+	queryListTaskAttempts = `
+SELECT
+	attempt_id, workflow_id, task_id, attempt_number,
+	status, failure_kind, error_summary, output,
+	exit_code, exit_signal, engine_instance_id, log_reference,
+	version, created_at, started_at, finished_at,
+	recovered_at, recovery_reason, updated_at
+FROM workflow_task_attempts
+WHERE workflow_id = ? AND task_id = ?
+ORDER BY attempt_number ASC`
+
+	queryListActiveTaskAttempts = `
+SELECT
+	attempt_id, workflow_id, task_id, attempt_number,
+	status, failure_kind, error_summary, output,
+	exit_code, exit_signal, engine_instance_id, log_reference,
+	version, created_at, started_at, finished_at,
+	recovered_at, recovery_reason, updated_at
+FROM workflow_task_attempts
+WHERE workflow_id = ? AND status IN ('PREPARED', 'RUNNING')
+ORDER BY task_id ASC, attempt_number ASC`
+
+	queryTransitionTaskAttempt = `
+UPDATE workflow_task_attempts
+SET
+	status = ?,
+	failure_kind = ?,
+	error_summary = ?,
+	output = ?,
+	exit_code = ?,
+	exit_signal = ?,
+	started_at = CASE WHEN ? IS NULL THEN started_at ELSE ? END,
+	finished_at = CASE WHEN ? IS NULL THEN finished_at ELSE ? END,
+	recovered_at = CASE WHEN ? IS NULL THEN recovered_at ELSE ? END,
+	recovery_reason = ?,
+	version = version + 1,
+	updated_at = ?
+WHERE attempt_id = ? AND version = ?`
+
+	queryListTaskAttemptLogs = `
+SELECT
+	id, workflow_id, task_id, attempt_id, step, content, tool_call,
+	occurred_at, created_at
+FROM workflow_task_logs
+WHERE attempt_id = ?
+ORDER BY occurred_at ASC, id ASC
+LIMIT ?`
+
+	queryListRecoverableWorkflows = `
+SELECT
+	workflow_id, status, error_message, version,
+	submitted_at, started_at, finished_at, deadline_at,
+	created_at, updated_at
+FROM workflows
+WHERE status IN ('PENDING', 'RUNNING')
+ORDER BY submitted_at ASC, workflow_id ASC`
 )
 
 // Option 用于扩展 Store 的构造参数。
@@ -199,6 +323,10 @@ func Open(dsn string, opts ...Option) (*Store, error) {
 
 	store, err := New(db, opts...)
 	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := applyMigrations(context.Background(), db); err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -331,12 +459,33 @@ func (s *Store) UpsertTask(ctx context.Context, task repository.WorkflowTask) er
 	return s.upsertTask(ctx, s.db, task)
 }
 
+func (s *Store) SaveWorkflowDefinition(ctx context.Context, definition repository.WorkflowDefinition) error {
+	if err := s.ensureOpen(); err != nil {
+		return err
+	}
+	return s.saveWorkflowDefinition(ctx, s.db, definition)
+}
+
 // TransitionTaskStatus 以乐观锁方式更新任务状态。
 func (s *Store) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
 	if err := s.ensureOpen(); err != nil {
 		return repository.WorkflowTask{}, err
 	}
 	return s.transitionTaskStatus(ctx, s.db, transition)
+}
+
+func (s *Store) CreateTaskAttempt(ctx context.Context, attempt repository.TaskAttempt) error {
+	if err := s.ensureOpen(); err != nil {
+		return err
+	}
+	return s.createTaskAttempt(ctx, s.db, attempt)
+}
+
+func (s *Store) TransitionTaskAttempt(ctx context.Context, transition repository.TaskAttemptTransition) (repository.TaskAttempt, error) {
+	if err := s.ensureOpen(); err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	return s.transitionTaskAttempt(ctx, s.db, transition)
 }
 
 // AppendTaskLog 追加任务执行日志。
@@ -361,6 +510,13 @@ func (s *Store) GetWorkflowTasks(ctx context.Context, workflowID string) ([]repo
 		return nil, err
 	}
 	return s.getWorkflowTasksByWorkflowID(ctx, s.db, workflowID)
+}
+
+func (s *Store) GetWorkflowDefinition(ctx context.Context, workflowID string) (repository.WorkflowDefinition, error) {
+	if err := s.ensureOpen(); err != nil {
+		return repository.WorkflowDefinition{}, err
+	}
+	return s.getWorkflowDefinition(ctx, s.db, workflowID)
 }
 
 // GetWorkflowSnapshot 在只读事务中同时读取工作流主状态和任务快照。
@@ -435,6 +591,50 @@ func (s *Store) ListWorkflows(ctx context.Context, limit int) ([]repository.Work
 	return workflows, nil
 }
 
+func (s *Store) ListRecoverableWorkflows(ctx context.Context) ([]repository.Workflow, error) {
+	if err := s.ensureOpen(); err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, queryListRecoverableWorkflows)
+	if err != nil {
+		return nil, fmt.Errorf("mysql store: list recoverable workflows: %w", err)
+	}
+	defer rows.Close()
+	workflows := make([]repository.Workflow, 0)
+	for rows.Next() {
+		workflow, scanErr := scanWorkflowRow(rows.Scan)
+		if scanErr != nil {
+			return nil, fmt.Errorf("mysql store: scan recoverable workflow: %w", scanErr)
+		}
+		workflows = append(workflows, workflow)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mysql store: iterate recoverable workflows: %w", err)
+	}
+	return workflows, nil
+}
+
+func (s *Store) GetTaskAttempt(ctx context.Context, attemptID string) (repository.TaskAttempt, error) {
+	if err := s.ensureOpen(); err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	return s.getTaskAttemptByID(ctx, s.db, attemptID)
+}
+
+func (s *Store) ListTaskAttempts(ctx context.Context, workflowID, taskID string) ([]repository.TaskAttempt, error) {
+	if err := s.ensureOpen(); err != nil {
+		return nil, err
+	}
+	return s.listTaskAttempts(ctx, s.db, workflowID, taskID)
+}
+
+func (s *Store) ListActiveTaskAttempts(ctx context.Context, workflowID string) ([]repository.TaskAttempt, error) {
+	if err := s.ensureOpen(); err != nil {
+		return nil, err
+	}
+	return s.listActiveTaskAttempts(ctx, s.db, workflowID)
+}
+
 // ListTaskLogs 按时间升序分页查询任务日志。
 func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) ([]repository.TaskLog, error) {
 	if err := s.ensureOpen(); err != nil {
@@ -447,19 +647,40 @@ func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) 
 		limit = s.defaultTaskLogLimit
 	}
 
-	rows, err := s.db.QueryContext(ctx, queryListTaskLogs, workflowID, limit)
+	return s.listTaskLogs(ctx, queryListTaskLogs, workflowID, limit)
+}
+
+func (s *Store) ListTaskAttemptLogs(ctx context.Context, attemptID string, limit int) ([]repository.TaskLog, error) {
+	if err := s.ensureOpen(); err != nil {
+		return nil, err
+	}
+	if attemptID == "" {
+		return nil, errors.New("mysql store: empty attempt id")
+	}
+	if limit <= 0 {
+		limit = s.defaultTaskLogLimit
+	}
+	return s.listTaskLogs(ctx, queryListTaskAttemptLogs, attemptID, limit)
+}
+
+func (s *Store) listTaskLogs(ctx context.Context, query, key string, limit int) ([]repository.TaskLog, error) {
+	rows, err := s.db.QueryContext(ctx, query, key, limit)
 	if err != nil {
-		return nil, fmt.Errorf("mysql store: list task logs for workflow %q: %w", workflowID, err)
+		return nil, fmt.Errorf("mysql store: list task logs: %w", err)
 	}
 	defer rows.Close()
 
 	logs := make([]repository.TaskLog, 0, limit)
 	for rows.Next() {
-		var l repository.TaskLog
+		var (
+			l         repository.TaskLog
+			attemptID sql.NullString
+		)
 		if err := rows.Scan(
 			&l.ID,
 			&l.WorkflowID,
 			&l.TaskID,
+			&attemptID,
 			&l.Step,
 			&l.Content,
 			&l.ToolCall,
@@ -467,6 +688,9 @@ func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) 
 			&l.CreatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("mysql store: scan task log: %w", err)
+		}
+		if attemptID.Valid {
+			l.AttemptID = attemptID.String
 		}
 		logs = append(logs, l)
 	}
@@ -494,8 +718,20 @@ func (txs *txStore) UpsertTask(ctx context.Context, task repository.WorkflowTask
 	return txs.store.upsertTask(ctx, txs.tx, task)
 }
 
+func (txs *txStore) SaveWorkflowDefinition(ctx context.Context, definition repository.WorkflowDefinition) error {
+	return txs.store.saveWorkflowDefinition(ctx, txs.tx, definition)
+}
+
 func (txs *txStore) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
 	return txs.store.transitionTaskStatus(ctx, txs.tx, transition)
+}
+
+func (txs *txStore) CreateTaskAttempt(ctx context.Context, attempt repository.TaskAttempt) error {
+	return txs.store.createTaskAttempt(ctx, txs.tx, attempt)
+}
+
+func (txs *txStore) TransitionTaskAttempt(ctx context.Context, transition repository.TaskAttemptTransition) (repository.TaskAttempt, error) {
+	return txs.store.transitionTaskAttempt(ctx, txs.tx, transition)
 }
 
 func (txs *txStore) AppendTaskLog(ctx context.Context, log repository.TaskLog) error {
@@ -538,6 +774,7 @@ func (s *Store) createWorkflow(ctx context.Context, exec sqlExecutor, workflow r
 		workflow.SubmittedAt,
 		workflow.StartedAt,
 		workflow.FinishedAt,
+		workflow.DeadlineAt,
 		workflow.CreatedAt,
 		workflow.UpdatedAt,
 	)
@@ -644,6 +881,10 @@ func (s *Store) upsertTask(ctx context.Context, exec sqlExecutor, task repositor
 		task.Version,
 		task.StartedAt,
 		task.FinishedAt,
+		task.NextRunAt,
+		task.NextAttemptNumber,
+		string(task.RetryFailureKind),
+		int64(task.RetryDelay),
 		task.CreatedAt,
 		task.UpdatedAt,
 	)
@@ -652,6 +893,170 @@ func (s *Store) upsertTask(ctx context.Context, exec sqlExecutor, task repositor
 	}
 
 	return nil
+}
+
+func (s *Store) saveWorkflowDefinition(ctx context.Context, exec sqlExecutor, definition repository.WorkflowDefinition) error {
+	if definition.WorkflowID == "" || len(definition.Tasks) == 0 {
+		return errors.New("mysql store: workflow definition identity and tasks are required")
+	}
+	if definition.CreatedAt.IsZero() {
+		definition.CreatedAt = s.now()
+	}
+	if _, err := exec.ExecContext(ctx, queryCreateWorkflowDefinition,
+		definition.WorkflowID,
+		definition.DefinitionHash,
+		definition.SourceYAML,
+		definition.CreatedAt,
+	); err != nil {
+		return fmt.Errorf("mysql store: create workflow definition %q: %w", definition.WorkflowID, err)
+	}
+	for _, task := range definition.Tasks {
+		if task.WorkflowID != definition.WorkflowID || task.TaskID == "" || task.Script == "" {
+			return errors.New("mysql store: invalid workflow task definition")
+		}
+		var timeoutNS any
+		if task.Timeout != nil {
+			timeoutNS = int64(*task.Timeout)
+		}
+		retryValues, err := retryPolicyColumns(task.Retry)
+		if err != nil {
+			return err
+		}
+		if _, err := exec.ExecContext(ctx, queryCreateWorkflowTaskDefinition,
+			task.WorkflowID,
+			task.TaskID,
+			task.Script,
+			string(task.Executor),
+			task.Image,
+			timeoutNS,
+			retryValues.maxAttempts,
+			retryValues.initialBackoff,
+			retryValues.maxBackoff,
+			retryValues.multiplier,
+			retryValues.jitter,
+			retryValues.retryOn,
+			retryValues.exitCodes,
+		); err != nil {
+			return fmt.Errorf("mysql store: create workflow task definition %q/%q: %w", task.WorkflowID, task.TaskID, err)
+		}
+		for _, dependency := range task.DependsOn {
+			if _, err := exec.ExecContext(ctx, queryCreateWorkflowTaskDependency,
+				task.WorkflowID,
+				task.TaskID,
+				dependency,
+			); err != nil {
+				return fmt.Errorf("mysql store: create task dependency %q/%q: %w", task.WorkflowID, task.TaskID, err)
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Store) createTaskAttempt(ctx context.Context, exec sqlExecutor, attempt repository.TaskAttempt) error {
+	if attempt.AttemptID == "" || attempt.WorkflowID == "" || attempt.TaskID == "" || attempt.EngineInstanceID == "" {
+		return errors.New("mysql store: task attempt identity is required")
+	}
+	if attempt.AttemptNumber == 0 {
+		return errors.New("mysql store: task attempt number is required")
+	}
+	if attempt.Status == "" {
+		attempt.Status = types.TaskAttemptPrepared
+	}
+	if attempt.Status != types.TaskAttemptPrepared {
+		return errors.New("mysql store: new task attempt must be PREPARED")
+	}
+	if attempt.Version == 0 {
+		attempt.Version = 1
+	}
+	if attempt.CreatedAt.IsZero() {
+		attempt.CreatedAt = s.now()
+	}
+	if attempt.UpdatedAt.IsZero() {
+		attempt.UpdatedAt = attempt.CreatedAt
+	}
+	if attempt.LogReference == "" {
+		attempt.LogReference = "attempt:" + attempt.AttemptID
+	}
+	_, err := exec.ExecContext(ctx, queryCreateTaskAttempt,
+		attempt.AttemptID,
+		attempt.WorkflowID,
+		attempt.TaskID,
+		attempt.AttemptNumber,
+		string(attempt.Status),
+		string(attempt.FailureKind),
+		attempt.ErrorSummary,
+		attempt.Output,
+		attempt.ExitCode,
+		attempt.ExitSignal,
+		attempt.EngineInstanceID,
+		attempt.LogReference,
+		attempt.Version,
+		attempt.CreatedAt,
+		attempt.StartedAt,
+		attempt.FinishedAt,
+		attempt.RecoveredAt,
+		attempt.RecoveryReason,
+		attempt.UpdatedAt,
+	)
+	if err != nil {
+		var mysqlErr *mysqlDriver.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 {
+			return repository.ErrActiveTaskAttempt
+		}
+		return fmt.Errorf("mysql store: create task attempt %q: %w", attempt.AttemptID, err)
+	}
+	return nil
+}
+
+func (s *Store) transitionTaskAttempt(ctx context.Context, exec sqlExecutor, transition repository.TaskAttemptTransition) (repository.TaskAttempt, error) {
+	if transition.AttemptID == "" || transition.ToStatus == "" {
+		return repository.TaskAttempt{}, errors.New("mysql store: task attempt transition identity is required")
+	}
+	if transition.UpdatedAt.IsZero() {
+		transition.UpdatedAt = s.now()
+	}
+	current, err := s.getTaskAttemptByID(ctx, exec, transition.AttemptID)
+	if err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	if current.Version != transition.ExpectedVersion {
+		return repository.TaskAttempt{}, repository.ErrVersionConflict
+	}
+	if transition.ExpectedEngineInstanceID != "" && current.EngineInstanceID != transition.ExpectedEngineInstanceID {
+		return repository.TaskAttempt{}, repository.ErrTaskAttemptOwnerMismatch
+	}
+	if err := repository.ValidateTaskAttemptStatusTransition(current.Status, transition.ToStatus); err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	result, err := exec.ExecContext(ctx, queryTransitionTaskAttempt,
+		string(transition.ToStatus),
+		string(transition.FailureKind),
+		transition.ErrorSummary,
+		transition.Output,
+		transition.ExitCode,
+		transition.ExitSignal,
+		transition.StartedAt,
+		transition.StartedAt,
+		transition.FinishedAt,
+		transition.FinishedAt,
+		transition.RecoveredAt,
+		transition.RecoveredAt,
+		transition.RecoveryReason,
+		transition.UpdatedAt,
+		transition.AttemptID,
+		transition.ExpectedVersion,
+	)
+	if err != nil {
+		return repository.TaskAttempt{}, fmt.Errorf("mysql store: transition task attempt %q: %w", transition.AttemptID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return repository.TaskAttempt{}, fmt.Errorf("mysql store: task attempt rows affected: %w", err)
+	}
+	if affected == 0 {
+		return repository.TaskAttempt{}, repository.ErrVersionConflict
+	}
+	return s.getTaskAttemptByID(ctx, exec, transition.AttemptID)
 }
 
 func (s *Store) transitionTaskStatus(ctx context.Context, exec sqlExecutor, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
@@ -678,6 +1083,9 @@ func (s *Store) transitionTaskStatus(ctx context.Context, exec sqlExecutor, tran
 	if err := repository.ValidateTaskStatusTransition(current.Status, transition.ToStatus); err != nil {
 		return repository.WorkflowTask{}, err
 	}
+	if err := repository.ValidateTaskRetryFields(transition.ToStatus, transition.NextRunAt, transition.NextAttemptNumber, transition.RetryFailureKind, transition.RetryDelay); err != nil {
+		return repository.WorkflowTask{}, err
+	}
 
 	result, err := exec.ExecContext(
 		ctx,
@@ -690,6 +1098,10 @@ func (s *Store) transitionTaskStatus(ctx context.Context, exec sqlExecutor, tran
 		transition.StartedAt,
 		transition.FinishedAt,
 		transition.FinishedAt,
+		transition.NextRunAt,
+		transition.NextAttemptNumber,
+		string(transition.RetryFailureKind),
+		int64(transition.RetryDelay),
 		transition.UpdatedAt,
 		transition.WorkflowID,
 		transition.TaskID,
@@ -741,6 +1153,7 @@ func (s *Store) appendTaskLog(ctx context.Context, exec sqlExecutor, log reposit
 		queryCreateTaskLog,
 		log.WorkflowID,
 		log.TaskID,
+		nullIfEmpty(log.AttemptID),
 		log.Step,
 		log.Content,
 		log.ToolCall,
@@ -752,6 +1165,138 @@ func (s *Store) appendTaskLog(ctx context.Context, exec sqlExecutor, log reposit
 	}
 
 	return nil
+}
+
+func (s *Store) getWorkflowDefinition(ctx context.Context, exec sqlExecutor, workflowID string) (repository.WorkflowDefinition, error) {
+	if workflowID == "" {
+		return repository.WorkflowDefinition{}, errors.New("mysql store: empty workflow id")
+	}
+	definition := repository.WorkflowDefinition{}
+	row := exec.QueryRowContext(ctx, querySelectWorkflowDefinition, workflowID)
+	if err := row.Scan(&definition.WorkflowID, &definition.DefinitionHash, &definition.SourceYAML, &definition.CreatedAt); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return repository.WorkflowDefinition{}, repository.ErrWorkflowDefinitionNotFound
+		}
+		return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: get workflow definition %q: %w", workflowID, err)
+	}
+
+	rows, err := exec.QueryContext(ctx, querySelectWorkflowTaskDefinitions, workflowID)
+	if err != nil {
+		return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: get workflow task definitions %q: %w", workflowID, err)
+	}
+	defer rows.Close()
+	byID := make(map[string]*repository.WorkflowTaskDefinition)
+	for rows.Next() {
+		var (
+			task             repository.WorkflowTaskDefinition
+			timeoutNS        sql.NullInt64
+			maxAttempts      sql.NullInt64
+			initialBackoffNS sql.NullInt64
+			maxBackoffNS     sql.NullInt64
+			multiplier       sql.NullFloat64
+			jitter           sql.NullFloat64
+			retryOnJSON      sql.NullString
+			exitCodesJSON    sql.NullString
+		)
+		if err := rows.Scan(
+			&task.WorkflowID, &task.TaskID, &task.Script, &task.Executor, &task.Image, &timeoutNS,
+			&maxAttempts, &initialBackoffNS, &maxBackoffNS, &multiplier, &jitter,
+			&retryOnJSON, &exitCodesJSON,
+		); err != nil {
+			return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: scan workflow task definition: %w", err)
+		}
+		if timeoutNS.Valid {
+			timeout := time.Duration(timeoutNS.Int64)
+			task.Timeout = &timeout
+		}
+		if maxAttempts.Valid {
+			policy := &types.RetryPolicy{
+				MaxAttempts:    uint32(maxAttempts.Int64),
+				InitialBackoff: time.Duration(initialBackoffNS.Int64),
+				MaxBackoff:     time.Duration(maxBackoffNS.Int64),
+				Multiplier:     multiplier.Float64,
+				Jitter:         jitter.Float64,
+			}
+			if retryOnJSON.Valid && retryOnJSON.String != "" {
+				if err := json.Unmarshal([]byte(retryOnJSON.String), &policy.RetryOn); err != nil {
+					return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: decode retry_on for %q: %w", task.TaskID, err)
+				}
+			}
+			if exitCodesJSON.Valid && exitCodesJSON.String != "" {
+				if err := json.Unmarshal([]byte(exitCodesJSON.String), &policy.RetryExitCodes); err != nil {
+					return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: decode retry_exit_codes for %q: %w", task.TaskID, err)
+				}
+			}
+			task.Retry = policy
+		}
+		definition.Tasks = append(definition.Tasks, task)
+		byID[task.TaskID] = &definition.Tasks[len(definition.Tasks)-1]
+	}
+	if err := rows.Err(); err != nil {
+		return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: iterate workflow task definitions: %w", err)
+	}
+	if len(definition.Tasks) == 0 {
+		return repository.WorkflowDefinition{}, errors.New("mysql store: workflow definition has no tasks")
+	}
+
+	depRows, err := exec.QueryContext(ctx, querySelectWorkflowTaskDependencies, workflowID)
+	if err != nil {
+		return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: get workflow dependencies %q: %w", workflowID, err)
+	}
+	defer depRows.Close()
+	for depRows.Next() {
+		var taskID, dependency string
+		if err := depRows.Scan(&taskID, &dependency); err != nil {
+			return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: scan workflow dependency: %w", err)
+		}
+		task, ok := byID[taskID]
+		if !ok {
+			return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: dependency references missing task %q", taskID)
+		}
+		task.DependsOn = append(task.DependsOn, dependency)
+	}
+	if err := depRows.Err(); err != nil {
+		return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: iterate workflow dependencies: %w", err)
+	}
+	return definition, nil
+}
+
+func (s *Store) getTaskAttemptByID(ctx context.Context, exec sqlExecutor, attemptID string) (repository.TaskAttempt, error) {
+	if attemptID == "" {
+		return repository.TaskAttempt{}, errors.New("mysql store: empty task attempt id")
+	}
+	attempt, err := scanTaskAttemptRow(exec.QueryRowContext(ctx, querySelectTaskAttemptByID, attemptID).Scan)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return repository.TaskAttempt{}, repository.ErrTaskAttemptNotFound
+		}
+		return repository.TaskAttempt{}, fmt.Errorf("mysql store: get task attempt %q: %w", attemptID, err)
+	}
+	return attempt, nil
+}
+
+func (s *Store) listTaskAttempts(ctx context.Context, exec sqlExecutor, workflowID, taskID string) ([]repository.TaskAttempt, error) {
+	if workflowID == "" || taskID == "" {
+		return nil, errors.New("mysql store: workflow id and task id are required")
+	}
+	rows, err := exec.QueryContext(ctx, queryListTaskAttempts, workflowID, taskID)
+	if err != nil {
+		return nil, fmt.Errorf("mysql store: list task attempts %q/%q: %w", workflowID, taskID, err)
+	}
+	defer rows.Close()
+	return scanTaskAttempts(rows)
+}
+
+func (s *Store) listActiveTaskAttempts(ctx context.Context, exec sqlExecutor, workflowID string) ([]repository.TaskAttempt, error) {
+	if workflowID == "" {
+		return nil, errors.New("mysql store: empty workflow id")
+	}
+	rows, err := exec.QueryContext(ctx, queryListActiveTaskAttempts, workflowID)
+	if err != nil {
+		return nil, fmt.Errorf("mysql store: list active task attempts %q: %w", workflowID, err)
+	}
+	defer rows.Close()
+	return scanTaskAttempts(rows)
 }
 
 func (s *Store) getWorkflowByID(ctx context.Context, exec sqlExecutor, workflowID string) (repository.Workflow, error) {
@@ -863,6 +1408,7 @@ func scanWorkflowRow(scan scanFunc) (repository.Workflow, error) {
 		errText    sql.NullString
 		startedAt  sql.NullTime
 		finishedAt sql.NullTime
+		deadlineAt sql.NullTime
 	)
 
 	err := scan(
@@ -873,6 +1419,7 @@ func scanWorkflowRow(scan scanFunc) (repository.Workflow, error) {
 		&workflow.SubmittedAt,
 		&startedAt,
 		&finishedAt,
+		&deadlineAt,
 		&workflow.CreatedAt,
 		&workflow.UpdatedAt,
 	)
@@ -892,18 +1439,26 @@ func scanWorkflowRow(scan scanFunc) (repository.Workflow, error) {
 		ts := finishedAt.Time
 		workflow.FinishedAt = &ts
 	}
+	if deadlineAt.Valid {
+		ts := deadlineAt.Time
+		workflow.DeadlineAt = &ts
+	}
 
 	return workflow, nil
 }
 
 func scanWorkflowTaskRow(scan scanFunc) (repository.WorkflowTask, error) {
 	var (
-		task       repository.WorkflowTask
-		status     string
-		output     sql.NullString
-		errText    sql.NullString
-		startedAt  sql.NullTime
-		finishedAt sql.NullTime
+		task              repository.WorkflowTask
+		status            string
+		output            sql.NullString
+		errText           sql.NullString
+		startedAt         sql.NullTime
+		finishedAt        sql.NullTime
+		nextRunAt         sql.NullTime
+		nextAttemptNumber sql.NullInt64
+		retryFailureKind  sql.NullString
+		retryDelayNS      sql.NullInt64
 	)
 
 	err := scan(
@@ -916,6 +1471,10 @@ func scanWorkflowTaskRow(scan scanFunc) (repository.WorkflowTask, error) {
 		&task.Version,
 		&startedAt,
 		&finishedAt,
+		&nextRunAt,
+		&nextAttemptNumber,
+		&retryFailureKind,
+		&retryDelayNS,
 		&task.CreatedAt,
 		&task.UpdatedAt,
 	)
@@ -938,6 +1497,144 @@ func scanWorkflowTaskRow(scan scanFunc) (repository.WorkflowTask, error) {
 		ts := finishedAt.Time
 		task.FinishedAt = &ts
 	}
+	if nextRunAt.Valid {
+		ts := nextRunAt.Time
+		task.NextRunAt = &ts
+	}
+	if nextAttemptNumber.Valid {
+		task.NextAttemptNumber = uint32(nextAttemptNumber.Int64)
+	}
+	if retryFailureKind.Valid {
+		task.RetryFailureKind = types.TaskFailureKind(retryFailureKind.String)
+	}
+	if retryDelayNS.Valid {
+		task.RetryDelay = time.Duration(retryDelayNS.Int64)
+	}
 
 	return task, nil
+}
+
+func scanTaskAttemptRow(scan scanFunc) (repository.TaskAttempt, error) {
+	var (
+		attempt        repository.TaskAttempt
+		status         string
+		failureKind    string
+		errorSummary   sql.NullString
+		output         sql.NullString
+		exitCode       sql.NullInt64
+		exitSignal     sql.NullString
+		startedAt      sql.NullTime
+		finishedAt     sql.NullTime
+		recoveredAt    sql.NullTime
+		recoveryReason sql.NullString
+	)
+	if err := scan(
+		&attempt.AttemptID,
+		&attempt.WorkflowID,
+		&attempt.TaskID,
+		&attempt.AttemptNumber,
+		&status,
+		&failureKind,
+		&errorSummary,
+		&output,
+		&exitCode,
+		&exitSignal,
+		&attempt.EngineInstanceID,
+		&attempt.LogReference,
+		&attempt.Version,
+		&attempt.CreatedAt,
+		&startedAt,
+		&finishedAt,
+		&recoveredAt,
+		&recoveryReason,
+		&attempt.UpdatedAt,
+	); err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	attempt.Status = types.TaskAttemptStatus(status)
+	attempt.FailureKind = types.TaskFailureKind(failureKind)
+	if errorSummary.Valid {
+		attempt.ErrorSummary = errorSummary.String
+	}
+	if output.Valid {
+		attempt.Output = output.String
+	}
+	if exitCode.Valid {
+		code := int(exitCode.Int64)
+		attempt.ExitCode = &code
+	}
+	if exitSignal.Valid {
+		attempt.ExitSignal = exitSignal.String
+	}
+	if startedAt.Valid {
+		ts := startedAt.Time
+		attempt.StartedAt = &ts
+	}
+	if finishedAt.Valid {
+		ts := finishedAt.Time
+		attempt.FinishedAt = &ts
+	}
+	if recoveredAt.Valid {
+		ts := recoveredAt.Time
+		attempt.RecoveredAt = &ts
+	}
+	if recoveryReason.Valid {
+		attempt.RecoveryReason = recoveryReason.String
+	}
+	return attempt, nil
+}
+
+func scanTaskAttempts(rows *sql.Rows) ([]repository.TaskAttempt, error) {
+	attempts := make([]repository.TaskAttempt, 0)
+	for rows.Next() {
+		attempt, err := scanTaskAttemptRow(rows.Scan)
+		if err != nil {
+			return nil, fmt.Errorf("mysql store: scan task attempt: %w", err)
+		}
+		attempts = append(attempts, attempt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mysql store: iterate task attempts: %w", err)
+	}
+	return attempts, nil
+}
+
+func nullIfEmpty(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}
+
+type retryColumns struct {
+	maxAttempts    any
+	initialBackoff any
+	maxBackoff     any
+	multiplier     any
+	jitter         any
+	retryOn        any
+	exitCodes      any
+}
+
+func retryPolicyColumns(policy *types.RetryPolicy) (retryColumns, error) {
+	if policy == nil {
+		return retryColumns{}, nil
+	}
+	retryOn, err := json.Marshal(policy.RetryOn)
+	if err != nil {
+		return retryColumns{}, fmt.Errorf("mysql store: encode retry_on: %w", err)
+	}
+	exitCodes, err := json.Marshal(policy.RetryExitCodes)
+	if err != nil {
+		return retryColumns{}, fmt.Errorf("mysql store: encode retry_exit_codes: %w", err)
+	}
+	return retryColumns{
+		maxAttempts:    policy.MaxAttempts,
+		initialBackoff: int64(policy.InitialBackoff),
+		maxBackoff:     int64(policy.MaxBackoff),
+		multiplier:     policy.Multiplier,
+		jitter:         policy.Jitter,
+		retryOn:        string(retryOn),
+		exitCodes:      string(exitCodes),
+	}, nil
 }

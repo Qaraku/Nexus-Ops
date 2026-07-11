@@ -2,6 +2,7 @@ package repository
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
@@ -41,14 +42,64 @@ func CanTransitionTaskStatus(from, to types.TaskStatus) bool {
 
 	switch from {
 	case types.TaskIdle:
-		return to == types.TaskRunning || to == types.TaskErrored
+		return to == types.TaskRunning || to == types.TaskErrored || to == types.TaskCancelled
 	case types.TaskRunning:
-		return to == types.TaskFinished || to == types.TaskErrored
-	case types.TaskFinished, types.TaskErrored:
+		return to == types.TaskFinished || to == types.TaskRetryWait || to == types.TaskErrored || to == types.TaskCancelled
+	case types.TaskRetryWait:
+		return to == types.TaskRunning || to == types.TaskErrored || to == types.TaskCancelled
+	case types.TaskFinished, types.TaskErrored, types.TaskCancelled:
 		return false
 	default:
 		return false
 	}
+}
+
+// CanTransitionTaskAttemptStatus 判断任务 attempt 状态迁移是否合法。
+// attempt 只记录一次实际执行，不允许从任何终态回到活动状态或被重跑。
+func CanTransitionTaskAttemptStatus(from, to types.TaskAttemptStatus) bool {
+	if from == to {
+		return true
+	}
+
+	switch from {
+	case types.TaskAttemptPrepared:
+		return to == types.TaskAttemptRunning ||
+			to == types.TaskAttemptCancelled ||
+			to == types.TaskAttemptAbandoned ||
+			to == types.TaskAttemptPersistenceFailed
+	case types.TaskAttemptRunning:
+		return to == types.TaskAttemptSucceeded ||
+			to == types.TaskAttemptStartFailed ||
+			to == types.TaskAttemptFailed ||
+			to == types.TaskAttemptTimedOut ||
+			to == types.TaskAttemptCancelled ||
+			to == types.TaskAttemptLost ||
+			to == types.TaskAttemptPersistenceFailed
+	case types.TaskAttemptSucceeded,
+		types.TaskAttemptStartFailed,
+		types.TaskAttemptFailed,
+		types.TaskAttemptTimedOut,
+		types.TaskAttemptCancelled,
+		types.TaskAttemptLost,
+		types.TaskAttemptAbandoned,
+		types.TaskAttemptPersistenceFailed:
+		return false
+	default:
+		return false
+	}
+}
+
+// ValidateTaskAttemptStatusTransition 校验 attempt 状态迁移。
+func ValidateTaskAttemptStatusTransition(from, to types.TaskAttemptStatus) error {
+	if CanTransitionTaskAttemptStatus(from, to) {
+		return nil
+	}
+	return fmt.Errorf("repository: invalid task attempt status transition %q -> %q", from, to)
+}
+
+// IsTerminalTaskAttemptStatus 判断 attempt 是否已经拥有最终解释。
+func IsTerminalTaskAttemptStatus(status types.TaskAttemptStatus) bool {
+	return status != types.TaskAttemptPrepared && status != types.TaskAttemptRunning && status != ""
 }
 
 // ValidateTaskStatusTransition 对任务状态迁移进行校验。
@@ -57,4 +108,20 @@ func ValidateTaskStatusTransition(from, to types.TaskStatus) error {
 		return nil
 	}
 	return fmt.Errorf("repository: invalid task status transition %q -> %q", from, to)
+}
+
+// ValidateTaskRetryFields keeps RETRY_WAIT self-explanatory in every Store
+// implementation. A task may not advertise a retry plan without an absolute
+// due time and next attempt number; non-wait states must not retain a live plan.
+func ValidateTaskRetryFields(status types.TaskStatus, nextRunAt *time.Time, nextAttempt uint32, failureKind types.TaskFailureKind, delay time.Duration) error {
+	if status == types.TaskRetryWait {
+		if nextRunAt == nil || nextRunAt.IsZero() || nextAttempt == 0 || failureKind == types.TaskFailureNone || delay < 0 {
+			return fmt.Errorf("repository: RETRY_WAIT requires next_run_at, next attempt number, failure kind and non-negative delay")
+		}
+		return nil
+	}
+	if nextRunAt != nil || nextAttempt != 0 || failureKind != types.TaskFailureNone || delay != 0 {
+		return fmt.Errorf("repository: non-RETRY_WAIT task transition retains retry plan")
+	}
+	return nil
 }

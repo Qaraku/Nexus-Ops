@@ -2,6 +2,7 @@ package repository
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
@@ -32,6 +33,19 @@ func TestCanTransitionWorkflowStatus(t *testing.T) {
 				t.Fatalf("CanTransitionWorkflowStatus(%q,%q)=%v, want %v", tc.from, tc.to, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestValidateTaskRetryFields(t *testing.T) {
+	next := time.Now().Add(time.Second)
+	if err := ValidateTaskRetryFields(types.TaskRetryWait, &next, 2, types.TaskFailureExitNonZero, time.Second); err != nil {
+		t.Fatalf("valid RETRY_WAIT rejected: %v", err)
+	}
+	if err := ValidateTaskRetryFields(types.TaskRetryWait, nil, 2, types.TaskFailureExitNonZero, time.Second); err == nil {
+		t.Fatal("RETRY_WAIT without next_run_at accepted")
+	}
+	if err := ValidateTaskRetryFields(types.TaskErrored, &next, 2, types.TaskFailureExitNonZero, time.Second); err == nil {
+		t.Fatal("terminal task retaining retry plan accepted")
 	}
 }
 

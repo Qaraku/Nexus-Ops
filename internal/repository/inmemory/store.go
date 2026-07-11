@@ -26,10 +26,13 @@ type Store struct {
 	mu     sync.RWMutex
 	closed bool
 
-	workflows map[string]repository.Workflow
-	tasks     map[string]map[string]repository.WorkflowTask
-	logs      map[string][]repository.TaskLog
-	nextLogID uint64
+	workflows   map[string]repository.Workflow
+	tasks       map[string]map[string]repository.WorkflowTask
+	definitions map[string]repository.WorkflowDefinition
+	attempts    map[string]repository.TaskAttempt
+	attemptIDs  map[string]map[string][]string
+	logs        map[string][]repository.TaskLog
+	nextLogID   uint64
 	// revision 记录内存仓储的写入修订号。
 	// 任意成功写操作都会递增；RunInTx 提交快照前会比对该值，
 	// 若已变化则返回版本冲突，避免旧快照覆盖并发写入。
@@ -39,10 +42,13 @@ type Store struct {
 
 // txStore 是一次事务执行期间使用的快照副本。
 type txStore struct {
-	workflows map[string]repository.Workflow
-	tasks     map[string]map[string]repository.WorkflowTask
-	logs      map[string][]repository.TaskLog
-	nextLogID uint64
+	workflows   map[string]repository.Workflow
+	tasks       map[string]map[string]repository.WorkflowTask
+	definitions map[string]repository.WorkflowDefinition
+	attempts    map[string]repository.TaskAttempt
+	attemptIDs  map[string]map[string][]string
+	logs        map[string][]repository.TaskLog
+	nextLogID   uint64
 	// baseRevision 是事务快照创建时的仓储修订号。
 	// 提交时若 Store.revision 与其不一致，说明事务期间发生了并发写入。
 	baseRevision uint64
@@ -54,9 +60,12 @@ var _ repository.Store = (*Store)(nil)
 // New 创建空的内存仓储，统一使用 UTC 时间便于测试和比较。
 func New() *Store {
 	return &Store{
-		workflows: make(map[string]repository.Workflow),
-		tasks:     make(map[string]map[string]repository.WorkflowTask),
-		logs:      make(map[string][]repository.TaskLog),
+		workflows:   make(map[string]repository.Workflow),
+		tasks:       make(map[string]map[string]repository.WorkflowTask),
+		definitions: make(map[string]repository.WorkflowDefinition),
+		attempts:    make(map[string]repository.TaskAttempt),
+		attemptIDs:  make(map[string]map[string][]string),
+		logs:        make(map[string][]repository.TaskLog),
 		now: func() time.Time {
 			return time.Now().UTC()
 		},
@@ -93,6 +102,9 @@ func (s *Store) RunInTx(ctx context.Context, fn func(ctx context.Context, tx rep
 	tx := &txStore{
 		workflows:    cloneWorkflows(s.workflows),
 		tasks:        cloneTasks(s.tasks),
+		definitions:  cloneDefinitions(s.definitions),
+		attempts:     cloneAttempts(s.attempts),
+		attemptIDs:   cloneAttemptIDs(s.attemptIDs),
 		logs:         cloneLogs(s.logs),
 		nextLogID:    s.nextLogID,
 		baseRevision: s.revision,
@@ -117,6 +129,9 @@ func (s *Store) RunInTx(ctx context.Context, fn func(ctx context.Context, tx rep
 	}
 	s.workflows = tx.workflows
 	s.tasks = tx.tasks
+	s.definitions = tx.definitions
+	s.attempts = tx.attempts
+	s.attemptIDs = tx.attemptIDs
 	s.logs = tx.logs
 	s.nextLogID = tx.nextLogID
 	s.bumpRevisionLocked()
@@ -176,6 +191,22 @@ func (s *Store) UpsertTask(ctx context.Context, task repository.WorkflowTask) er
 	return nil
 }
 
+func (s *Store) SaveWorkflowDefinition(ctx context.Context, definition repository.WorkflowDefinition) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := saveWorkflowDefinition(s.workflows, s.definitions, definition, s.now); err != nil {
+		return err
+	}
+	s.bumpRevisionLocked()
+	return nil
+}
+
 func (s *Store) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -193,6 +224,39 @@ func (s *Store) TransitionTaskStatus(ctx context.Context, transition repository.
 	return cloneTask(updated), nil
 }
 
+func (s *Store) CreateTaskAttempt(ctx context.Context, attempt repository.TaskAttempt) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := createTaskAttempt(s.workflows, s.tasks, s.attempts, s.attemptIDs, attempt, s.now); err != nil {
+		return err
+	}
+	s.bumpRevisionLocked()
+	return nil
+}
+
+func (s *Store) TransitionTaskAttempt(ctx context.Context, transition repository.TaskAttemptTransition) (repository.TaskAttempt, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return repository.TaskAttempt{}, errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	updated, err := transitionTaskAttempt(s.attempts, transition, s.now)
+	if err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	s.bumpRevisionLocked()
+	return cloneAttempt(updated), nil
+}
+
 func (s *Store) AppendTaskLog(ctx context.Context, log repository.TaskLog) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -202,7 +266,7 @@ func (s *Store) AppendTaskLog(ctx context.Context, log repository.TaskLog) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := appendTaskLog(s.workflows, s.tasks, s.logs, &s.nextLogID, log, s.now); err != nil {
+	if err := appendTaskLog(s.workflows, s.tasks, s.attempts, s.logs, &s.nextLogID, log, s.now); err != nil {
 		return err
 	}
 	s.bumpRevisionLocked()
@@ -246,6 +310,22 @@ func (s *Store) GetWorkflowTasks(ctx context.Context, workflowID string) ([]repo
 	// 保证返回顺序稳定，减少调用方对 map 遍历随机性的处理成本。
 	sort.Slice(tasks, func(i, j int) bool { return tasks[i].TaskID < tasks[j].TaskID })
 	return tasks, nil
+}
+
+func (s *Store) GetWorkflowDefinition(ctx context.Context, workflowID string) (repository.WorkflowDefinition, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return repository.WorkflowDefinition{}, errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return repository.WorkflowDefinition{}, err
+	}
+	definition, ok := s.definitions[workflowID]
+	if !ok {
+		return repository.WorkflowDefinition{}, repository.ErrWorkflowDefinitionNotFound
+	}
+	return cloneDefinition(definition), nil
 }
 
 func (s *Store) GetWorkflowSnapshot(ctx context.Context, workflowID string) (repository.WorkflowSnapshot, error) {
@@ -309,6 +389,99 @@ func (s *Store) ListWorkflows(ctx context.Context, limit int) ([]repository.Work
 	return workflows, nil
 }
 
+func (s *Store) ListRecoverableWorkflows(ctx context.Context) ([]repository.Workflow, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	workflows := make([]repository.Workflow, 0)
+	for _, workflow := range s.workflows {
+		if workflow.Status == types.WorkflowPending || workflow.Status == types.WorkflowRunning {
+			workflows = append(workflows, cloneWorkflow(workflow))
+		}
+	}
+	sort.Slice(workflows, func(i, j int) bool {
+		if workflows[i].SubmittedAt.Equal(workflows[j].SubmittedAt) {
+			return workflows[i].WorkflowID < workflows[j].WorkflowID
+		}
+		return workflows[i].SubmittedAt.Before(workflows[j].SubmittedAt)
+	})
+	return workflows, nil
+}
+
+func (s *Store) GetTaskAttempt(ctx context.Context, attemptID string) (repository.TaskAttempt, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return repository.TaskAttempt{}, errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	attempt, ok := s.attempts[attemptID]
+	if !ok {
+		return repository.TaskAttempt{}, repository.ErrTaskAttemptNotFound
+	}
+	return cloneAttempt(attempt), nil
+}
+
+func (s *Store) ListTaskAttempts(ctx context.Context, workflowID, taskID string) ([]repository.TaskAttempt, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, ok := s.workflows[workflowID]; !ok {
+		return nil, repository.ErrWorkflowNotFound
+	}
+	ids := s.attemptIDs[workflowID][taskID]
+	attempts := make([]repository.TaskAttempt, 0, len(ids))
+	for _, id := range ids {
+		attempts = append(attempts, cloneAttempt(s.attempts[id]))
+	}
+	sort.Slice(attempts, func(i, j int) bool { return attempts[i].AttemptNumber < attempts[j].AttemptNumber })
+	return attempts, nil
+}
+
+func (s *Store) ListActiveTaskAttempts(ctx context.Context, workflowID string) ([]repository.TaskAttempt, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if _, ok := s.workflows[workflowID]; !ok {
+		return nil, repository.ErrWorkflowNotFound
+	}
+
+	attempts := make([]repository.TaskAttempt, 0)
+	for _, ids := range s.attemptIDs[workflowID] {
+		for _, id := range ids {
+			attempt := s.attempts[id]
+			if !repository.IsTerminalTaskAttemptStatus(attempt.Status) {
+				attempts = append(attempts, cloneAttempt(attempt))
+			}
+		}
+	}
+	sort.Slice(attempts, func(i, j int) bool {
+		if attempts[i].TaskID == attempts[j].TaskID {
+			return attempts[i].AttemptNumber < attempts[j].AttemptNumber
+		}
+		return attempts[i].TaskID < attempts[j].TaskID
+	})
+	return attempts, nil
+}
+
 func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) ([]repository.TaskLog, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -333,6 +506,34 @@ func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) 
 	}
 	logs := make([]repository.TaskLog, len(source))
 	copy(logs, source)
+	return logs, nil
+}
+
+func (s *Store) ListTaskAttemptLogs(ctx context.Context, attemptID string, limit int) ([]repository.TaskLog, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return nil, errStoreClosed
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	attempt, ok := s.attempts[attemptID]
+	if !ok {
+		return nil, repository.ErrTaskAttemptNotFound
+	}
+	if limit <= 0 {
+		limit = defaultTaskLogLimit
+	}
+	logs := make([]repository.TaskLog, 0)
+	for _, log := range s.logs[attempt.WorkflowID] {
+		if log.AttemptID == attemptID {
+			logs = append(logs, log)
+			if len(logs) == limit {
+				break
+			}
+		}
+	}
 	return logs, nil
 }
 
@@ -365,6 +566,13 @@ func (tx *txStore) UpsertTask(ctx context.Context, task repository.WorkflowTask)
 	return upsertTask(tx.workflows, tx.tasks, task, tx.now)
 }
 
+func (tx *txStore) SaveWorkflowDefinition(ctx context.Context, definition repository.WorkflowDefinition) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return saveWorkflowDefinition(tx.workflows, tx.definitions, definition, tx.now)
+}
+
 func (tx *txStore) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
 	if err := ctx.Err(); err != nil {
 		return repository.WorkflowTask{}, err
@@ -376,11 +584,29 @@ func (tx *txStore) TransitionTaskStatus(ctx context.Context, transition reposito
 	return cloneTask(updated), nil
 }
 
+func (tx *txStore) CreateTaskAttempt(ctx context.Context, attempt repository.TaskAttempt) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return createTaskAttempt(tx.workflows, tx.tasks, tx.attempts, tx.attemptIDs, attempt, tx.now)
+}
+
+func (tx *txStore) TransitionTaskAttempt(ctx context.Context, transition repository.TaskAttemptTransition) (repository.TaskAttempt, error) {
+	if err := ctx.Err(); err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	updated, err := transitionTaskAttempt(tx.attempts, transition, tx.now)
+	if err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	return cloneAttempt(updated), nil
+}
+
 func (tx *txStore) AppendTaskLog(ctx context.Context, log repository.TaskLog) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return appendTaskLog(tx.workflows, tx.tasks, tx.logs, &tx.nextLogID, log, tx.now)
+	return appendTaskLog(tx.workflows, tx.tasks, tx.attempts, tx.logs, &tx.nextLogID, log, tx.now)
 }
 
 func saveWorkflow(workflows map[string]repository.Workflow, workflow repository.Workflow, nowFn func() time.Time) error {
@@ -451,6 +677,43 @@ func transitionWorkflowStatus(workflows map[string]repository.Workflow, transiti
 	return current, nil
 }
 
+func saveWorkflowDefinition(workflows map[string]repository.Workflow, definitions map[string]repository.WorkflowDefinition, definition repository.WorkflowDefinition, nowFn func() time.Time) error {
+	if definition.WorkflowID == "" {
+		return errors.New("inmemory store: empty workflow definition workflow id")
+	}
+	if _, ok := workflows[definition.WorkflowID]; !ok {
+		return repository.ErrWorkflowNotFound
+	}
+	if len(definition.Tasks) == 0 {
+		return errors.New("inmemory store: workflow definition has no tasks")
+	}
+	if _, exists := definitions[definition.WorkflowID]; exists {
+		return fmt.Errorf("inmemory store: workflow definition %q already exists", definition.WorkflowID)
+	}
+	if definition.CreatedAt.IsZero() {
+		definition.CreatedAt = nowFn()
+	}
+	seen := make(map[string]struct{}, len(definition.Tasks))
+	for _, task := range definition.Tasks {
+		if task.WorkflowID != definition.WorkflowID || task.TaskID == "" || task.Script == "" {
+			return errors.New("inmemory store: invalid workflow task definition")
+		}
+		if _, exists := seen[task.TaskID]; exists {
+			return fmt.Errorf("inmemory store: duplicate workflow task definition %q", task.TaskID)
+		}
+		seen[task.TaskID] = struct{}{}
+	}
+	for _, task := range definition.Tasks {
+		for _, dependency := range task.DependsOn {
+			if _, ok := seen[dependency]; !ok {
+				return fmt.Errorf("inmemory store: task definition %q depends on unknown task %q", task.TaskID, dependency)
+			}
+		}
+	}
+	definitions[definition.WorkflowID] = cloneDefinition(definition)
+	return nil
+}
+
 func upsertTask(workflows map[string]repository.Workflow, tasks map[string]map[string]repository.WorkflowTask, task repository.WorkflowTask, nowFn func() time.Time) error {
 	if task.WorkflowID == "" {
 		return errors.New("inmemory store: empty workflow id")
@@ -499,6 +762,14 @@ func upsertTask(workflows map[string]repository.Workflow, tasks map[string]map[s
 		ts := task.FinishedAt.UTC()
 		current.FinishedAt = &ts
 	}
+	current.NextRunAt = nil
+	if task.NextRunAt != nil {
+		ts := task.NextRunAt.UTC()
+		current.NextRunAt = &ts
+	}
+	current.NextAttemptNumber = task.NextAttemptNumber
+	current.RetryFailureKind = task.RetryFailureKind
+	current.RetryDelay = task.RetryDelay
 	current.Version++
 	current.UpdatedAt = task.UpdatedAt
 	taskMap[task.TaskID] = current
@@ -535,6 +806,9 @@ func transitionTaskStatus(tasks map[string]map[string]repository.WorkflowTask, t
 	if err := repository.ValidateTaskStatusTransition(current.Status, transition.ToStatus); err != nil {
 		return repository.WorkflowTask{}, err
 	}
+	if err := repository.ValidateTaskRetryFields(transition.ToStatus, transition.NextRunAt, transition.NextAttemptNumber, transition.RetryFailureKind, transition.RetryDelay); err != nil {
+		return repository.WorkflowTask{}, err
+	}
 
 	current.Status = transition.ToStatus
 	current.CurrentStep = transition.CurrentStep
@@ -548,13 +822,124 @@ func transitionTaskStatus(tasks map[string]map[string]repository.WorkflowTask, t
 		ts := transition.FinishedAt.UTC()
 		current.FinishedAt = &ts
 	}
+	current.NextRunAt = nil
+	if transition.NextRunAt != nil {
+		ts := transition.NextRunAt.UTC()
+		current.NextRunAt = &ts
+	}
+	current.NextAttemptNumber = transition.NextAttemptNumber
+	current.RetryFailureKind = transition.RetryFailureKind
+	current.RetryDelay = transition.RetryDelay
 	current.Version++
 	current.UpdatedAt = transition.UpdatedAt
 	taskMap[transition.TaskID] = current
 	return current, nil
 }
 
-func appendTaskLog(workflows map[string]repository.Workflow, tasks map[string]map[string]repository.WorkflowTask, logs map[string][]repository.TaskLog, nextID *uint64, log repository.TaskLog, nowFn func() time.Time) error {
+func createTaskAttempt(workflows map[string]repository.Workflow, tasks map[string]map[string]repository.WorkflowTask, attempts map[string]repository.TaskAttempt, attemptIDs map[string]map[string][]string, attempt repository.TaskAttempt, nowFn func() time.Time) error {
+	if attempt.AttemptID == "" || attempt.WorkflowID == "" || attempt.TaskID == "" || attempt.EngineInstanceID == "" {
+		return errors.New("inmemory store: task attempt identity is required")
+	}
+	if attempt.Status == "" {
+		attempt.Status = types.TaskAttemptPrepared
+	}
+	if attempt.Status != types.TaskAttemptPrepared {
+		return fmt.Errorf("inmemory store: new task attempt %q must be PREPARED", attempt.AttemptID)
+	}
+	if _, ok := workflows[attempt.WorkflowID]; !ok {
+		return repository.ErrWorkflowNotFound
+	}
+	if taskMap := tasks[attempt.WorkflowID]; taskMap == nil || taskMap[attempt.TaskID].TaskID == "" {
+		return repository.ErrTaskNotFound
+	}
+	if _, exists := attempts[attempt.AttemptID]; exists {
+		return fmt.Errorf("inmemory store: task attempt %q already exists", attempt.AttemptID)
+	}
+	if attempt.AttemptNumber == 0 {
+		return errors.New("inmemory store: task attempt number is required")
+	}
+	if attempt.Version == 0 {
+		attempt.Version = 1
+	}
+	if attempt.CreatedAt.IsZero() {
+		attempt.CreatedAt = nowFn()
+	}
+	if attempt.UpdatedAt.IsZero() {
+		attempt.UpdatedAt = attempt.CreatedAt
+	}
+	if attempt.LogReference == "" {
+		attempt.LogReference = "attempt:" + attempt.AttemptID
+	}
+
+	byTask := attemptIDs[attempt.WorkflowID]
+	if byTask == nil {
+		byTask = make(map[string][]string)
+		attemptIDs[attempt.WorkflowID] = byTask
+	}
+	for _, id := range byTask[attempt.TaskID] {
+		current := attempts[id]
+		if current.AttemptNumber == attempt.AttemptNumber {
+			return fmt.Errorf("inmemory store: duplicate task attempt number %d", attempt.AttemptNumber)
+		}
+		if !repository.IsTerminalTaskAttemptStatus(current.Status) {
+			return repository.ErrActiveTaskAttempt
+		}
+	}
+	attempts[attempt.AttemptID] = cloneAttempt(attempt)
+	byTask[attempt.TaskID] = append(byTask[attempt.TaskID], attempt.AttemptID)
+	return nil
+}
+
+func transitionTaskAttempt(attempts map[string]repository.TaskAttempt, transition repository.TaskAttemptTransition, nowFn func() time.Time) (repository.TaskAttempt, error) {
+	if transition.AttemptID == "" || transition.ToStatus == "" {
+		return repository.TaskAttempt{}, errors.New("inmemory store: task attempt transition identity is required")
+	}
+	if transition.UpdatedAt.IsZero() {
+		transition.UpdatedAt = nowFn()
+	}
+	transition.UpdatedAt = transition.UpdatedAt.UTC()
+	current, ok := attempts[transition.AttemptID]
+	if !ok {
+		return repository.TaskAttempt{}, repository.ErrTaskAttemptNotFound
+	}
+	if current.Version != transition.ExpectedVersion {
+		return repository.TaskAttempt{}, repository.ErrVersionConflict
+	}
+	if transition.ExpectedEngineInstanceID != "" && current.EngineInstanceID != transition.ExpectedEngineInstanceID {
+		return repository.TaskAttempt{}, repository.ErrTaskAttemptOwnerMismatch
+	}
+	if err := repository.ValidateTaskAttemptStatusTransition(current.Status, transition.ToStatus); err != nil {
+		return repository.TaskAttempt{}, err
+	}
+	current.Status = transition.ToStatus
+	current.FailureKind = transition.FailureKind
+	current.ErrorSummary = transition.ErrorSummary
+	current.Output = transition.Output
+	if transition.ExitCode != nil {
+		value := *transition.ExitCode
+		current.ExitCode = &value
+	}
+	current.ExitSignal = transition.ExitSignal
+	if transition.StartedAt != nil && current.StartedAt == nil {
+		ts := transition.StartedAt.UTC()
+		current.StartedAt = &ts
+	}
+	if transition.FinishedAt != nil {
+		ts := transition.FinishedAt.UTC()
+		current.FinishedAt = &ts
+	}
+	if transition.RecoveredAt != nil {
+		ts := transition.RecoveredAt.UTC()
+		current.RecoveredAt = &ts
+	}
+	current.RecoveryReason = transition.RecoveryReason
+	current.Version++
+	current.UpdatedAt = transition.UpdatedAt
+	attempts[transition.AttemptID] = current
+	return current, nil
+}
+
+func appendTaskLog(workflows map[string]repository.Workflow, tasks map[string]map[string]repository.WorkflowTask, attempts map[string]repository.TaskAttempt, logs map[string][]repository.TaskLog, nextID *uint64, log repository.TaskLog, nowFn func() time.Time) error {
 	if log.WorkflowID == "" {
 		return errors.New("inmemory store: empty workflow id")
 	}
@@ -570,6 +955,15 @@ func appendTaskLog(workflows map[string]repository.Workflow, tasks map[string]ma
 	}
 	if _, ok := taskMap[log.TaskID]; !ok {
 		return repository.ErrTaskNotFound
+	}
+	if log.AttemptID != "" {
+		attempt, ok := attempts[log.AttemptID]
+		if !ok {
+			return repository.ErrTaskAttemptNotFound
+		}
+		if attempt.WorkflowID != log.WorkflowID || attempt.TaskID != log.TaskID {
+			return errors.New("inmemory store: task log attempt does not match task")
+		}
 	}
 	if log.OccurredAt.IsZero() {
 		log.OccurredAt = nowFn()
@@ -619,6 +1013,34 @@ func cloneTasks(src map[string]map[string]repository.WorkflowTask) map[string]ma
 	return dst
 }
 
+func cloneDefinitions(src map[string]repository.WorkflowDefinition) map[string]repository.WorkflowDefinition {
+	dst := make(map[string]repository.WorkflowDefinition, len(src))
+	for id, definition := range src {
+		dst[id] = cloneDefinition(definition)
+	}
+	return dst
+}
+
+func cloneAttemptIDs(src map[string]map[string][]string) map[string]map[string][]string {
+	dst := make(map[string]map[string][]string, len(src))
+	for workflowID, byTask := range src {
+		inner := make(map[string][]string, len(byTask))
+		for taskID, ids := range byTask {
+			inner[taskID] = append([]string(nil), ids...)
+		}
+		dst[workflowID] = inner
+	}
+	return dst
+}
+
+func cloneAttempts(src map[string]repository.TaskAttempt) map[string]repository.TaskAttempt {
+	dst := make(map[string]repository.TaskAttempt, len(src))
+	for id, attempt := range src {
+		dst[id] = cloneAttempt(attempt)
+	}
+	return dst
+}
+
 func cloneLogs(src map[string][]repository.TaskLog) map[string][]repository.TaskLog {
 	dst := make(map[string][]repository.TaskLog, len(src))
 	for workflowID, items := range src {
@@ -640,6 +1062,10 @@ func cloneWorkflow(workflow repository.Workflow) repository.Workflow {
 		ts := workflow.FinishedAt.UTC()
 		cloned.FinishedAt = &ts
 	}
+	if workflow.DeadlineAt != nil {
+		ts := workflow.DeadlineAt.UTC()
+		cloned.DeadlineAt = &ts
+	}
 	return cloned
 }
 
@@ -653,6 +1079,58 @@ func cloneTask(task repository.WorkflowTask) repository.WorkflowTask {
 	if task.FinishedAt != nil {
 		ts := task.FinishedAt.UTC()
 		cloned.FinishedAt = &ts
+	}
+	if task.NextRunAt != nil {
+		ts := task.NextRunAt.UTC()
+		cloned.NextRunAt = &ts
+	}
+	return cloned
+}
+
+func cloneDefinition(definition repository.WorkflowDefinition) repository.WorkflowDefinition {
+	cloned := definition
+	cloned.SourceYAML = append([]byte(nil), definition.SourceYAML...)
+	cloned.Tasks = make([]repository.WorkflowTaskDefinition, len(definition.Tasks))
+	for i, task := range definition.Tasks {
+		clonedTask := task
+		clonedTask.DependsOn = append([]string(nil), task.DependsOn...)
+		if task.Timeout != nil {
+			timeout := *task.Timeout
+			clonedTask.Timeout = &timeout
+		}
+		clonedTask.Retry = cloneRetryPolicy(task.Retry)
+		cloned.Tasks[i] = clonedTask
+	}
+	return cloned
+}
+
+func cloneRetryPolicy(policy *types.RetryPolicy) *types.RetryPolicy {
+	if policy == nil {
+		return nil
+	}
+	cloned := *policy
+	cloned.RetryOn = append([]types.TaskFailureKind(nil), policy.RetryOn...)
+	cloned.RetryExitCodes = append([]int(nil), policy.RetryExitCodes...)
+	return &cloned
+}
+
+func cloneAttempt(attempt repository.TaskAttempt) repository.TaskAttempt {
+	cloned := attempt
+	if attempt.ExitCode != nil {
+		code := *attempt.ExitCode
+		cloned.ExitCode = &code
+	}
+	if attempt.StartedAt != nil {
+		ts := attempt.StartedAt.UTC()
+		cloned.StartedAt = &ts
+	}
+	if attempt.FinishedAt != nil {
+		ts := attempt.FinishedAt.UTC()
+		cloned.FinishedAt = &ts
+	}
+	if attempt.RecoveredAt != nil {
+		ts := attempt.RecoveredAt.UTC()
+		cloned.RecoveredAt = &ts
 	}
 	return cloned
 }

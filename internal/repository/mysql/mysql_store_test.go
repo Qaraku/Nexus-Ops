@@ -71,7 +71,7 @@ func TestTransitionWorkflowStatusSuccess(t *testing.T) {
 		WithArgs("wf-1").
 		WillReturnRows(
 			sqlmock.NewRows(workflowColumns()).
-				AddRow("wf-1", "PENDING", nil, int64(3), submittedAt, nil, nil, createdAt, updatedAt),
+				AddRow("wf-1", "PENDING", nil, int64(3), submittedAt, nil, nil, nil, createdAt, updatedAt),
 		)
 
 	mock.ExpectExec(regexp.QuoteMeta(queryTransitionWorkflowStatus)).
@@ -82,7 +82,7 @@ func TestTransitionWorkflowStatusSuccess(t *testing.T) {
 		WithArgs("wf-1").
 		WillReturnRows(
 			sqlmock.NewRows(workflowColumns()).
-				AddRow("wf-1", "RUNNING", nil, int64(4), submittedAt, startedAt, nil, createdAt, fixedNow),
+				AddRow("wf-1", "RUNNING", nil, int64(4), submittedAt, startedAt, nil, nil, createdAt, fixedNow),
 		)
 
 	updated, err := store.TransitionWorkflowStatus(context.Background(), repository.WorkflowStatusTransition{
@@ -117,7 +117,7 @@ func TestTransitionWorkflowStatusVersionConflict(t *testing.T) {
 		WithArgs("wf-1").
 		WillReturnRows(
 			sqlmock.NewRows(workflowColumns()).
-				AddRow("wf-1", "RUNNING", nil, int64(2), now, nil, nil, now, now),
+				AddRow("wf-1", "RUNNING", nil, int64(2), now, nil, nil, nil, now, now),
 		)
 
 	_, err := store.TransitionWorkflowStatus(context.Background(), repository.WorkflowStatusTransition{
@@ -146,7 +146,7 @@ func TestListTaskLogsUseDefaultLimit(t *testing.T) {
 		WithArgs("wf-1", defaultTaskLogLimit).
 		WillReturnRows(
 			sqlmock.NewRows(taskLogColumns()).
-				AddRow(int64(1), "wf-1", "task-1", "start", "task started", "shell", now, now),
+				AddRow(int64(1), "wf-1", "task-1", nil, "start", "task started", "shell", now, now),
 		)
 
 	logs, err := store.ListTaskLogs(context.Background(), "wf-1", 0)
@@ -177,8 +177,8 @@ func TestListWorkflowsUseDefaultLimit(t *testing.T) {
 		WithArgs(defaultWorkflowListLimit).
 		WillReturnRows(
 			sqlmock.NewRows(workflowColumns()).
-				AddRow("wf-2", "RUNNING", nil, int64(2), now, nil, nil, now, now).
-				AddRow("wf-1", "COMPLETED", nil, int64(3), now.Add(-time.Minute), nil, nil, now, now),
+				AddRow("wf-2", "RUNNING", nil, int64(2), now, nil, nil, nil, now, now).
+				AddRow("wf-1", "COMPLETED", nil, int64(3), now.Add(-time.Minute), nil, nil, nil, now, now),
 		)
 
 	workflows, err := store.ListWorkflows(context.Background(), 0)
@@ -192,6 +192,45 @@ func TestListWorkflowsUseDefaultLimit(t *testing.T) {
 		t.Fatalf("first workflow id = %q, want wf-2", workflows[0].WorkflowID)
 	}
 
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations not met: %v", err)
+	}
+}
+
+func TestTransitionTaskAttemptSuccess(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 7, 21, 12, 0, 0, 0, time.UTC)
+	store, mock, cleanup := newMockStore(t, WithNowFunc(func() time.Time { return now }))
+	defer cleanup()
+
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectTaskAttemptByID)).
+		WithArgs("att-1").
+		WillReturnRows(sqlmock.NewRows(taskAttemptColumns()).
+			AddRow("att-1", "wf-1", "task-1", 1, "PREPARED", "", nil, nil, nil, nil, "eng-old", "attempt:att-1", 1, now, nil, nil, nil, nil, now))
+
+	mock.ExpectExec(regexp.QuoteMeta(queryTransitionTaskAttempt)).
+		WithArgs("RUNNING", "", "", "", nil, "", now, now, nil, nil, nil, nil, "", now, "att-1", 1).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectTaskAttemptByID)).
+		WithArgs("att-1").
+		WillReturnRows(sqlmock.NewRows(taskAttemptColumns()).
+			AddRow("att-1", "wf-1", "task-1", 1, "RUNNING", "", nil, nil, nil, nil, "eng-old", "attempt:att-1", 2, now, now, nil, nil, nil, now))
+
+	updated, err := store.TransitionTaskAttempt(context.Background(), repository.TaskAttemptTransition{
+		AttemptID:                "att-1",
+		ExpectedVersion:          1,
+		ExpectedEngineInstanceID: "eng-old",
+		ToStatus:                 types.TaskAttemptRunning,
+		StartedAt:                &now,
+	})
+	if err != nil {
+		t.Fatalf("TransitionTaskAttempt() error: %v", err)
+	}
+	if updated.Status != types.TaskAttemptRunning || updated.Version != 2 || updated.StartedAt == nil {
+		t.Fatalf("updated attempt = %+v", updated)
+	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations not met: %v", err)
 	}
@@ -226,6 +265,7 @@ func workflowColumns() []string {
 		"submitted_at",
 		"started_at",
 		"finished_at",
+		"deadline_at",
 		"created_at",
 		"updated_at",
 	}
@@ -236,10 +276,35 @@ func taskLogColumns() []string {
 		"id",
 		"workflow_id",
 		"task_id",
+		"attempt_id",
 		"step",
 		"content",
 		"tool_call",
 		"occurred_at",
 		"created_at",
+	}
+}
+
+func taskAttemptColumns() []string {
+	return []string{
+		"attempt_id",
+		"workflow_id",
+		"task_id",
+		"attempt_number",
+		"status",
+		"failure_kind",
+		"error_summary",
+		"output",
+		"exit_code",
+		"exit_signal",
+		"engine_instance_id",
+		"log_reference",
+		"version",
+		"created_at",
+		"started_at",
+		"finished_at",
+		"recovered_at",
+		"recovery_reason",
+		"updated_at",
 	}
 }

@@ -15,9 +15,15 @@ type TxStore interface {
 	TransitionWorkflowStatus(ctx context.Context, transition WorkflowStatusTransition) (Workflow, error)
 	// UpsertTask 创建或更新任务记录，覆盖任务执行过程中的可变字段。
 	UpsertTask(ctx context.Context, task WorkflowTask) error
+	// SaveWorkflowDefinition 保存已校验的工作流定义快照及其任务依赖。
+	SaveWorkflowDefinition(ctx context.Context, definition WorkflowDefinition) error
 	// TransitionTaskStatus 按状态机规则推进任务状态。
 	// 实现需校验版本号，避免并发写导致状态覆盖。
 	TransitionTaskStatus(ctx context.Context, transition TaskStatusTransition) (WorkflowTask, error)
+	// CreateTaskAttempt 创建一条新的任务执行事实。实现必须拒绝同一任务的并发活动 attempt。
+	CreateTaskAttempt(ctx context.Context, attempt TaskAttempt) error
+	// TransitionTaskAttempt 按状态机规则推进一次任务执行，并校验版本与所属 Engine。
+	TransitionTaskAttempt(ctx context.Context, transition TaskAttemptTransition) (TaskAttempt, error)
 	// AppendTaskLog 追加任务日志，按写入顺序保留历史记录。
 	AppendTaskLog(ctx context.Context, log TaskLog) error
 }
@@ -40,13 +46,26 @@ type Store interface {
 	GetWorkflow(ctx context.Context, workflowID string) (Workflow, error)
 	// GetWorkflowTasks 返回工作流下的任务状态列表。
 	GetWorkflowTasks(ctx context.Context, workflowID string) ([]WorkflowTask, error)
+	// GetWorkflowDefinition 返回用于恢复 DAG 的不可变定义快照。
+	GetWorkflowDefinition(ctx context.Context, workflowID string) (WorkflowDefinition, error)
 	// GetWorkflowSnapshot 返回工作流及其任务快照，供查询接口聚合使用。
 	GetWorkflowSnapshot(ctx context.Context, workflowID string) (WorkflowSnapshot, error)
 	// ListWorkflows 返回最近的工作流列表（按提交时间倒序）。
 	// limit <= 0 时由实现层应用默认上限。
 	ListWorkflows(ctx context.Context, limit int) ([]Workflow, error)
+	// ListRecoverableWorkflows 返回所有仍处于 PENDING 或 RUNNING 的工作流，不施加分页截断。
+	ListRecoverableWorkflows(ctx context.Context) ([]Workflow, error)
+
+	// GetTaskAttempt 返回单条 attempt。
+	GetTaskAttempt(ctx context.Context, attemptID string) (TaskAttempt, error)
+	// ListTaskAttempts 返回指定任务的全部 attempt，按 attempt_number 升序排列。
+	ListTaskAttempts(ctx context.Context, workflowID, taskID string) ([]TaskAttempt, error)
+	// ListActiveTaskAttempts 返回一个工作流中尚未终态的 attempt。
+	ListActiveTaskAttempts(ctx context.Context, workflowID string) ([]TaskAttempt, error)
 
 	// ListTaskLogs 查询工作流维度的任务日志，按时间升序返回。
 	// limit <= 0 时由实现层应用默认上限，防止无限制扫描。
 	ListTaskLogs(ctx context.Context, workflowID string, limit int) ([]TaskLog, error)
+	// ListTaskAttemptLogs 查询一次 attempt 的日志，保留 stdout/stderr 的 Step 字段。
+	ListTaskAttemptLogs(ctx context.Context, attemptID string, limit int) ([]TaskLog, error)
 }
