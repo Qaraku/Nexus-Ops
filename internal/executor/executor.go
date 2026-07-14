@@ -9,9 +9,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"sync"
 	"syscall"
@@ -27,8 +29,18 @@ type Executor interface {
 	Execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult
 }
 
+// Options controls bounded in-memory result capture. Execution events remain
+// streamed; Engine separately limits their durable per-attempt storage.
+type Options struct {
+	MaxCapturedOutputBytes int
+}
+
+// DefaultMaxCapturedOutputBytes prevents a verbose command from retaining an
+// unbounded stdout copy in the Engine process.
+const DefaultMaxCapturedOutputBytes = 1 << 20
+
 // Hook 是命令执行前的安全拦截中间件。
-// 返回非 nil error 时，命令被熔断（不触达 exec.Start），
+// 返回非 nil error 时，命令会在 exec.Start 前被拒绝，
 // 错误信息将作为 TaskResult.Error 回传给调度器。
 //
 // 设计意图（责任链模式 / Chain of Responsibility）:
@@ -38,24 +50,36 @@ type Executor interface {
 //	严格满足开闭原则（OCP）。
 type Hook func(ctx context.Context, cmd string) error
 
-// CmdExecutor 是面向 DevOps 工作流的流式 Bash 命令沙盒。
-// 通过进程组隔离、异步管道 I/O、责任链 Hook 实现高可用执行。
+// CmdExecutor 是面向 DevOps 工作流的流式 Bash 命令执行器。
+// 它通过进程组隔离、异步管道 I/O、责任链 Hook 实现受控执行；这不是安全沙盒。
+// 取消只保证终止仍在该进程组内的普通子/孙进程；主动 daemonize 或 setsid 后
+// 脱离进程组的恶意任务不在本执行器的收敛保证范围内。
 type CmdExecutor struct {
-	id     string
-	hooks  []Hook
-	logger *slog.Logger
+	id                     string
+	hooks                  []Hook
+	logger                 *slog.Logger
+	maxCapturedOutputBytes int
 }
 
 // New 创建流式命令执行器。
 // id 通常设为任务 ID，用于日志关联与链路追踪。
 // logger 为 nil 时回退到 slog.Default()。
 func New(id string, logger *slog.Logger) *CmdExecutor {
+	return NewWithOptions(id, logger, Options{})
+}
+
+// NewWithOptions creates a local command executor with bounded result output.
+func NewWithOptions(id string, logger *slog.Logger, options Options) *CmdExecutor {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if options.MaxCapturedOutputBytes <= 0 {
+		options.MaxCapturedOutputBytes = DefaultMaxCapturedOutputBytes
+	}
 	return &CmdExecutor{
-		id:     id,
-		logger: logger.With("executor", id),
+		id:                     id,
+		logger:                 logger.With("executor", id),
+		maxCapturedOutputBytes: options.MaxCapturedOutputBytes,
 	}
 }
 
@@ -102,25 +126,25 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 
 	// 快速失败：context 已过期
 	if err := ctx.Err(); err != nil {
-		return e.res(t0, tid, false, "", err.Error())
+		return e.failure(t0, tid, "", err.Error(), failureKindForContext(err))
 	}
 
 	cmdStr := task.Script
 	if cmdStr == "" {
-		return e.res(t0, tid, false, "", "executor: task.Script is required")
+		return e.failure(t0, tid, "", "executor: task.Script is required", types.TaskFailureStart)
 	}
 
 	// 责任链：遍历所有安全拦截 Hook
 	for _, h := range e.hooks {
 		if err := h(ctx, cmdStr); err != nil {
-			e.emit(events, tid, "error", fmt.Sprintf("hook rejected: %v", err))
-			return e.res(t0, tid, false, "", err.Error())
+			e.emit(events, tid, task.AttemptID, "error", fmt.Sprintf("hook rejected: %v", err))
+			return e.failure(t0, tid, "", err.Error(), types.TaskFailureStart)
 		}
 	}
 
 	// 再次检查 context——Hook 链可能耗时
 	if err := ctx.Err(); err != nil {
-		return e.res(t0, tid, false, "", err.Error())
+		return e.failure(t0, tid, "", err.Error(), failureKindForContext(err))
 	}
 
 	// 通过 bash -c 执行的原因：
@@ -129,6 +153,11 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 	//   由 shell 解释器解析，exec 直接执行无法处理。
 	//   安全前提：Hook 链中应包含注入检测规则以过滤恶意元字符。
 	cmd := exec.Command("bash", "-c", cmdStr)
+	cmd.Env = append(os.Environ(),
+		"NEXUSOPS_WORKFLOW_ID="+task.WorkflowID,
+		"NEXUSOPS_TASK_ID="+task.ID,
+		"NEXUSOPS_ATTEMPT_ID="+task.AttemptID,
+	)
 
 	// Setpgid=true：子进程成为新进程组的 leader，PGID == 子进程 PID。
 	// 此举确保 cmd.Start() 后，该进程及其 fork() 出的所有子进程（如
@@ -137,32 +166,34 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return e.res(t0, tid, false, "", fmt.Sprintf("stdout pipe: %v", err))
+		return e.failure(t0, tid, "", fmt.Sprintf("stdout pipe: %v", err), types.TaskFailureStart)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return e.res(t0, tid, false, "", fmt.Sprintf("stderr pipe: %v", err))
+		return e.failure(t0, tid, "", fmt.Sprintf("stderr pipe: %v", err), types.TaskFailureStart)
 	}
 
 	if err := cmd.Start(); err != nil {
-		return e.res(t0, tid, false, "", fmt.Sprintf("exec: %v", err))
+		return e.failure(t0, tid, "", fmt.Sprintf("exec: %v", err), types.TaskFailureStart)
 	}
+	startedAt := time.Now().UTC()
 
 	// PGID 必须在 Start() 之后获取——此时内核已分配 PID。
 	pgid := cmd.Process.Pid
 	e.logger.Info("cmd started", "task", tid, "pgid", pgid, "cmd", cmdStr)
-	e.emit(events, tid, "start", cmdStr)
+	e.emit(events, tid, task.AttemptID, "start", cmdStr)
 
 	// 管道读取 goroutine：每个 pipe 一个 reader，独立消费互不阻塞。
-	// outBuf/errBuf 受 mu 保护，用于在最终 TaskResult 中返回完整输出。
+	// 只有 stdout 的有限前缀保存在 TaskResult；stderr 始终只通过事件流
+	// 输出，避免高输出命令在 Engine 进程内累积无界内存。
 	var (
-		mu     sync.Mutex
-		outBuf bytes.Buffer
-		errBuf bytes.Buffer
-		wg     sync.WaitGroup
+		mu              sync.Mutex
+		outBuf          bytes.Buffer
+		outputTruncated bool
+		wg              sync.WaitGroup
 	)
 	wg.Add(2)
-	readPipe := func(r io.ReadCloser, stream string, buf *bytes.Buffer) {
+	readPipe := func(r io.ReadCloser, stream string, captureOutput bool) {
 		defer wg.Done()
 		defer r.Close()
 		sc := bufio.NewScanner(r)
@@ -170,15 +201,18 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for sc.Scan() {
 			txt := sc.Text()
-			e.emit(events, tid, stream, txt)
-			mu.Lock()
-			buf.WriteString(txt)
-			buf.WriteByte('\n')
-			mu.Unlock()
+			e.emit(events, tid, task.AttemptID, stream, txt)
+			if captureOutput {
+				mu.Lock()
+				if appendBoundedOutput(&outBuf, e.maxCapturedOutputBytes, txt+"\n") {
+					outputTruncated = true
+				}
+				mu.Unlock()
+			}
 		}
 	}
-	go readPipe(stdout, "stdout", &outBuf)
-	go readPipe(stderr, "stderr", &errBuf)
+	go readPipe(stdout, "stdout", true)
+	go readPipe(stderr, "stderr", false)
 
 	// cmd.Wait() 必须调用以回收内核资源（否则产生僵尸进程）。
 	// 放入 goroutine 避免阻塞主 select 循环。
@@ -199,30 +233,46 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 		}
 		<-procDone // 等待 Wait() 回收僵尸
 		wg.Wait()  // 排空管道残留数据
-		e.emit(events, tid, "error", "cancelled: "+ctx.Err().Error())
-		return e.res(t0, tid, false, outBuf.String(), ctx.Err().Error())
+		e.emit(events, tid, task.AttemptID, "error", "cancelled: "+ctx.Err().Error())
+		result := e.failure(t0, tid, capturedOutput(outBuf.String(), outputTruncated, e.maxCapturedOutputBytes), ctx.Err().Error(), failureKindForContext(ctx.Err()))
+		result.ExitSignal = syscall.SIGKILL.String()
+		return withStartedAt(result, startedAt)
 
 	case waitErr := <-procDone:
 		// 进程正常退出——等待管道 reader 排空最后几行输出。
 		wg.Wait()
 		if waitErr != nil {
 			// 非零退出码或系统级错误（如 OOM killer）。
-			e.emit(events, tid, "error", waitErr.Error())
-			return e.res(t0, tid, false, outBuf.String(), waitErr.Error())
+			e.emit(events, tid, task.AttemptID, "error", waitErr.Error())
+			result := e.failure(t0, tid, capturedOutput(outBuf.String(), outputTruncated, e.maxCapturedOutputBytes), waitErr.Error(), types.TaskFailureExecution)
+			var exitErr *exec.ExitError
+			if errors.As(waitErr, &exitErr) {
+				result.FailureKind = types.TaskFailureExitNonZero
+				if waitStatus, ok := exitErr.Sys().(syscall.WaitStatus); ok {
+					if code := waitStatus.ExitStatus(); code >= 0 {
+						result.ExitCode = &code
+					}
+					if signal := waitStatus.Signal(); signal > 0 {
+						result.ExitSignal = signal.String()
+					}
+				}
+			}
+			return withStartedAt(result, startedAt)
 		}
-		e.emit(events, tid, "finish", "exit 0")
-		return e.res(t0, tid, true, outBuf.String(), "")
+		e.emit(events, tid, task.AttemptID, "finish", "exit 0")
+		return withStartedAt(e.res(t0, tid, true, capturedOutput(outBuf.String(), outputTruncated, e.maxCapturedOutputBytes), ""), startedAt)
 	}
 }
 
 // emit 非阻塞发送执行事件。
 // events 为 nil 或消费者满时静默丢弃——保证执行活性优先于事件完整性。
-func (e *CmdExecutor) emit(events chan<- types.ExecutionEvent, taskID, step, content string) {
+func (e *CmdExecutor) emit(events chan<- types.ExecutionEvent, taskID, attemptID, step, content string) {
 	if events == nil {
 		return
 	}
 	ev := types.ExecutionEvent{
 		TaskID:    taskID,
+		AttemptID: attemptID,
 		Step:      step,
 		Content:   content,
 		Timestamp: time.Now(),
@@ -231,6 +281,31 @@ func (e *CmdExecutor) emit(events chan<- types.ExecutionEvent, taskID, step, con
 	case events <- ev:
 	default:
 	}
+}
+
+// appendBoundedOutput appends until limit and reports whether any bytes were
+// omitted. The caller serializes access because stdout is read in a goroutine.
+func appendBoundedOutput(buffer *bytes.Buffer, limit int, content string) bool {
+	if limit <= 0 {
+		return true
+	}
+	remaining := limit - buffer.Len()
+	if remaining <= 0 {
+		return true
+	}
+	if len(content) <= remaining {
+		buffer.WriteString(content)
+		return false
+	}
+	buffer.WriteString(content[:remaining])
+	return true
+}
+
+func capturedOutput(output string, truncated bool, limit int) string {
+	if !truncated {
+		return output
+	}
+	return fmt.Sprintf("%s\n[stdout capture truncated at %d bytes]\n", output, limit)
 }
 
 // res 构造 TaskResult。消除 Execute 方法中的重复 result 构造样板。
@@ -243,6 +318,25 @@ func (e *CmdExecutor) res(start time.Time, taskID string, ok bool, output, errMs
 		Error:      errMsg,
 		Duration:   time.Since(start),
 	}
+}
+
+func (e *CmdExecutor) failure(start time.Time, taskID, output, errMsg string, kind types.TaskFailureKind) types.TaskResult {
+	result := e.res(start, taskID, false, output, errMsg)
+	result.FailureKind = kind
+	return result
+}
+
+func withStartedAt(result types.TaskResult, startedAt time.Time) types.TaskResult {
+	ts := startedAt.UTC()
+	result.StartedAt = &ts
+	return result
+}
+
+func failureKindForContext(err error) types.TaskFailureKind {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return types.TaskFailureTimeout
+	}
+	return types.TaskFailureCancelled
 }
 
 // 编译期接口断言：确保 CmdExecutor 实现了 Executor 接口。

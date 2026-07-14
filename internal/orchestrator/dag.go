@@ -5,16 +5,24 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nexus-ops/nexus-ops/pkg/types"
 	"gopkg.in/yaml.v3"
 )
 
 // TaskDef 是工作流中单个任务的用户侧定义。
 // 它由 gRPC 提交的工作流 YAML 解析得到。
 type TaskDef struct {
-	ID        string         `yaml:"id"`
-	Script    string         `yaml:"script"`               // 要执行的 shell 命令
-	Timeout   *time.Duration `yaml:"timeout,omitempty"`    // 可选的任务级超时覆盖
-	DependsOn []string       `yaml:"depends_on,omitempty"` // 必须先完成的上游任务 ID
+	ID        string             `yaml:"id"`
+	Script    string             `yaml:"script"`               // 要执行的 shell 命令
+	Timeout   *time.Duration     `yaml:"timeout,omitempty"`    // 可选的任务级超时覆盖
+	DependsOn []string           `yaml:"depends_on,omitempty"` // 必须先完成的上游任务 ID
+	Retry     *types.RetryPolicy `yaml:"retry,omitempty"`      // 未配置时绝不自动重试
+	Executor  types.TaskExecutor `yaml:"executor,omitempty"`   // 留空时由 Engine 默认执行器解析并冻结
+	Image     string             `yaml:"image,omitempty"`      // Docker executor 的任务级镜像覆盖
+	// Runtime fields are injected by Engine after the attempt start gate. They
+	// never come from YAML and let scripts implement their own idempotency key.
+	WorkflowID string `yaml:"-"`
+	AttemptID  string `yaml:"-"`
 }
 
 // WorkflowDef 是用户侧的工作流顶层定义。
@@ -43,6 +51,12 @@ func ParseWorkflow(yamlData []byte) (*DAG, error) {
 	if err := yaml.Unmarshal(yamlData, &def); err != nil {
 		return nil, fmt.Errorf("orchestrator: parse workflow YAML: %w", err)
 	}
+	return BuildDAG(def)
+}
+
+// BuildDAG 基于已解析的工作流定义构建并校验 DAG。
+// 恢复流程使用持久化的规范化定义调用该函数，不依赖原进程中的 DAG 对象。
+func BuildDAG(def WorkflowDef) (*DAG, error) {
 	if len(def.Tasks) == 0 {
 		return nil, fmt.Errorf("orchestrator: workflow has no tasks")
 	}
@@ -59,6 +73,15 @@ func ParseWorkflow(yamlData []byte) (*DAG, error) {
 		}
 		if t.Timeout != nil && *t.Timeout <= 0 {
 			return nil, fmt.Errorf("orchestrator: task %q has invalid timeout %s", t.ID, t.Timeout.String())
+		}
+		if err := validateRetryPolicy(t.ID, t.Retry); err != nil {
+			return nil, err
+		}
+		if t.Executor != "" && t.Executor != types.TaskExecutorLocal && t.Executor != types.TaskExecutorDocker {
+			return nil, fmt.Errorf("orchestrator: task %q has invalid executor %q", t.ID, t.Executor)
+		}
+		if t.Executor == types.TaskExecutorLocal && strings.TrimSpace(t.Image) != "" {
+			return nil, fmt.Errorf("orchestrator: task %q image requires executor docker", t.ID)
 		}
 		if _, dup := dag.Nodes[t.ID]; dup {
 			return nil, fmt.Errorf("orchestrator: duplicate task id %q", t.ID)
@@ -84,6 +107,70 @@ func ParseWorkflow(yamlData []byte) (*DAG, error) {
 	}
 
 	return dag, nil
+}
+
+const (
+	maxRetryAttempts = 100
+	maxRetryBackoff  = 24 * time.Hour
+	maxRetryFactor   = 10
+)
+
+// validateRetryPolicy 只接受任务作者明确授权且可解释的失败类别。取消、崩溃
+// 丢失和持久化失败都意味着结果或副作用不确定，因而永远不能配置为自动重试。
+func validateRetryPolicy(taskID string, policy *types.RetryPolicy) error {
+	if policy == nil {
+		return nil
+	}
+	if policy.MaxAttempts < 1 || policy.MaxAttempts > maxRetryAttempts {
+		return fmt.Errorf("orchestrator: task %q retry max_attempts must be between 1 and %d", taskID, maxRetryAttempts)
+	}
+	if policy.InitialBackoff < 0 || policy.MaxBackoff < 0 || policy.InitialBackoff > maxRetryBackoff || policy.MaxBackoff > maxRetryBackoff {
+		return fmt.Errorf("orchestrator: task %q retry backoff must be between 0 and %s", taskID, maxRetryBackoff)
+	}
+	if policy.Multiplier != 0 && (policy.Multiplier < 1 || policy.Multiplier > maxRetryFactor) {
+		return fmt.Errorf("orchestrator: task %q retry multiplier must be between 1 and %d", taskID, maxRetryFactor)
+	}
+	if policy.Jitter < 0 || policy.Jitter > 1 {
+		return fmt.Errorf("orchestrator: task %q retry jitter must be between 0 and 1", taskID)
+	}
+	if policy.MaxAttempts > 1 && (policy.InitialBackoff <= 0 || policy.InitialBackoff > maxRetryBackoff) {
+		return fmt.Errorf("orchestrator: task %q retry initial_backoff must be between 1ns and %s", taskID, maxRetryBackoff)
+	}
+	if policy.MaxAttempts > 1 && (policy.MaxBackoff < policy.InitialBackoff || policy.MaxBackoff > maxRetryBackoff) {
+		return fmt.Errorf("orchestrator: task %q retry max_backoff must be between initial_backoff and %s", taskID, maxRetryBackoff)
+	}
+	allowed := map[types.TaskFailureKind]bool{
+		types.TaskFailureStart:       true,
+		types.TaskFailureExitNonZero: true,
+		types.TaskFailureTimeout:     true,
+		types.TaskFailureExecution:   true,
+	}
+	if policy.MaxAttempts > 1 && len(policy.RetryOn) == 0 {
+		return fmt.Errorf("orchestrator: task %q retry_on is required when max_attempts is greater than 1", taskID)
+	}
+	hasExitNonZero := false
+	seenKinds := make(map[types.TaskFailureKind]bool, len(policy.RetryOn))
+	for _, kind := range policy.RetryOn {
+		if !allowed[kind] || seenKinds[kind] {
+			return fmt.Errorf("orchestrator: task %q has invalid retry failure kind %q", taskID, kind)
+		}
+		seenKinds[kind] = true
+		hasExitNonZero = hasExitNonZero || kind == types.TaskFailureExitNonZero
+	}
+	if len(policy.RetryExitCodes) > 0 && !hasExitNonZero {
+		return fmt.Errorf("orchestrator: task %q retry_exit_codes requires EXIT_NON_ZERO in retry_on", taskID)
+	}
+	seenCodes := make(map[int]bool, len(policy.RetryExitCodes))
+	for _, code := range policy.RetryExitCodes {
+		if code < 1 || code > 255 || seenCodes[code] {
+			return fmt.Errorf("orchestrator: task %q has invalid retry exit code %d", taskID, code)
+		}
+		seenCodes[code] = true
+	}
+	if policy.MaxAttempts > 1 && hasExitNonZero && len(policy.RetryExitCodes) == 0 {
+		return fmt.Errorf("orchestrator: task %q EXIT_NON_ZERO retry requires retry_exit_codes", taskID)
+	}
+	return nil
 }
 
 // Ready 返回所有依赖已满足（入度为 0）的任务 ID。

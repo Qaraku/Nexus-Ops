@@ -272,6 +272,23 @@ tasks:
 	}
 }
 
+func TestParseWorkflowRejectsUnsafeRetryPolicy(t *testing.T) {
+	workflow := []byte(`name: unsafe-retry
+tasks:
+  - id: task
+    script: "false"
+    retry:
+      max_attempts: 2
+      initial_backoff: "1ms"
+      max_backoff: "1ms"
+      multiplier: 1
+      retry_on: [LOST]
+`)
+	if _, err := ParseWorkflow(workflow); err == nil {
+		t.Fatal("ParseWorkflow() accepted LOST as an automatic retry failure")
+	}
+}
+
 func TestScheduler_DiamondDependency(t *testing.T) {
 	//    A
 	//   / \
