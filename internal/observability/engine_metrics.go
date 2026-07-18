@@ -31,17 +31,16 @@ type EngineMetrics struct {
 	GRPCRequests *Counter
 
 	// ActiveWorkflows 表示当前运行中的工作流数量。
-	// 严格语义更接近 gauge，这里为简化实现使用可增减计数器模型。
-	ActiveWorkflows *Counter
+	ActiveWorkflows *Gauge
+
+	// GlobalTaskSlotsCapacity, InUse and Waiting expose the single Engine's
+	// shared cross-workflow process pool.
+	GlobalTaskSlotsCapacity *Gauge
+	GlobalTaskSlotsInUse    *Gauge
+	GlobalTaskSlotsWaiting  *Gauge
 
 	// RateLimited 按方法统计被限流拒绝的请求总数。
 	RateLimited *Counter
-
-	// CircuitBreakerTrips 按熔断器名称统计从 Closed 切换到 Open 的次数。
-	CircuitBreakerTrips *Counter
-
-	// CircuitBreakerRejections 按熔断器名称统计 Open 状态下的拒绝次数。
-	CircuitBreakerRejections *Counter
 }
 
 // NewEngineMetrics 注册并返回整套引擎指标。
@@ -86,21 +85,25 @@ func NewEngineMetrics() *EngineMetrics {
 			"nexus_grpc_requests_total",
 			"Total gRPC requests, labeled by method",
 		),
-		ActiveWorkflows: r.MustRegisterCounter(
+		ActiveWorkflows: r.MustRegisterGauge(
 			"nexus_active_workflows",
 			"Number of currently running workflows",
+		),
+		GlobalTaskSlotsCapacity: r.MustRegisterGauge(
+			"nexus_global_task_slots_capacity",
+			"Configured Engine-wide task-slot capacity",
+		),
+		GlobalTaskSlotsInUse: r.MustRegisterGauge(
+			"nexus_global_task_slots_in_use",
+			"Task slots currently occupied across all workflows",
+		),
+		GlobalTaskSlotsWaiting: r.MustRegisterGauge(
+			"nexus_global_task_slots_waiting",
+			"Tasks queued for a global task slot across all workflows",
 		),
 		RateLimited: r.MustRegisterCounter(
 			"nexus_rate_limited_total",
 			"Total requests rejected by the rate limiter, labeled by method",
-		),
-		CircuitBreakerTrips: r.MustRegisterCounter(
-			"nexus_circuit_breaker_trips_total",
-			"Total circuit breaker trips from Closed to Open, labeled by name",
-		),
-		CircuitBreakerRejections: r.MustRegisterCounter(
-			"nexus_circuit_breaker_rejections_total",
-			"Total requests rejected by an open circuit breaker, labeled by name",
 		),
 	}
 }

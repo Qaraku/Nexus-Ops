@@ -1,0 +1,326 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	"github.com/nexus-ops/nexus-ops/internal/orchestrator"
+	"github.com/nexus-ops/nexus-ops/internal/repository"
+	"github.com/nexus-ops/nexus-ops/pkg/types"
+)
+
+// Recover 扫描上次服务退出时尚未终态的工作流。它只在没有外部副作用证据时
+// 重新入队 IDLE 任务；任何 PREPARED/RUNNING attempt 都会被明确终结而非重跑。
+// NewWithStore 在开始接收提交前同步调用它。重复扫描不会创建新的 attempt。
+func (e *Engine) Recover(ctx context.Context) error {
+	if e.stateStore == nil {
+		return errStateStoreNotConfigured
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	workflows, err := e.stateStore.ListRecoverableWorkflows(ctx)
+	if err != nil {
+		return err
+	}
+	for _, workflow := range workflows {
+		if err := e.recoverWorkflow(ctx, workflow); err != nil {
+			return fmt.Errorf("recover workflow %s: %w", workflow.WorkflowID, err)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) recoverWorkflow(ctx context.Context, workflow repository.Workflow) error {
+	activeAttempts, err := e.stateStore.ListActiveTaskAttempts(ctx, workflow.WorkflowID)
+	if err != nil {
+		return err
+	}
+	var recoveryReasons []string
+	for _, attempt := range activeAttempts {
+		if attempt.EngineInstanceID == e.instanceID {
+			// 显式重复调用 Recover 时，当前 Engine 仍拥有运行中的 attempt；不
+			// 把它误判为旧实例，也不重新入队同一任务。
+			return nil
+		}
+		if err := e.abandonOldAttempt(ctx, attempt); err != nil {
+			return err
+		}
+		if attempt.Status == types.TaskAttemptPrepared {
+			recoveryReasons = append(recoveryReasons, fmt.Sprintf("attempt %s abandoned before process launch", attempt.AttemptID))
+		} else {
+			recoveryReasons = append(recoveryReasons, fmt.Sprintf("attempt %s lost after launch was authorized", attempt.AttemptID))
+		}
+	}
+	if len(recoveryReasons) > 0 {
+		return e.transitionWorkflowStatusWithRetry(workflow.WorkflowID, types.WorkflowFailed, "recovery: "+joinRecoveryReasons(recoveryReasons))
+	}
+
+	workflow, err = e.stateStore.GetWorkflow(ctx, workflow.WorkflowID)
+	if err != nil {
+		return err
+	}
+	if isTerminalWorkflowStatus(workflow.Status) {
+		return nil
+	}
+
+	definition, err := e.stateStore.GetWorkflowDefinition(ctx, workflow.WorkflowID)
+	if err != nil {
+		return e.failRecoveryWorkflow(workflow.WorkflowID, fmt.Sprintf("definition snapshot unavailable: %v", err))
+	}
+	canonicalHash := canonicalDefinitionHash(definition.SourceYAML, definition.Tasks)
+	if definition.DefinitionHash != canonicalHash && definition.DefinitionHash != legacyDefinitionHash(definition.SourceYAML) {
+		return e.failRecoveryWorkflow(workflow.WorkflowID, "definition snapshot hash mismatch")
+	}
+	dag, err := dagFromDefinition(definition)
+	if err != nil {
+		return e.failRecoveryWorkflow(workflow.WorkflowID, fmt.Sprintf("definition snapshot invalid: %v", err))
+	}
+
+	tasks, err := e.stateStore.GetWorkflowTasks(ctx, workflow.WorkflowID)
+	if err != nil {
+		return err
+	}
+	completed, terminalStatus, reason, err := e.classifyRecoveryTasks(ctx, workflow.WorkflowID, definition, tasks)
+	if err != nil {
+		return e.failRecoveryWorkflow(workflow.WorkflowID, err.Error())
+	}
+	if terminalStatus != "" {
+		for _, task := range tasks {
+			if task.Status == types.TaskRetryWait {
+				if err := e.finalizeRetryWaitTask(workflow.WorkflowID, task.TaskID, "recovery: "+reason); err != nil {
+					return err
+				}
+			}
+		}
+		return e.transitionWorkflowStatusWithRetry(workflow.WorkflowID, terminalStatus, reason)
+	}
+	// RETRY_WAIT 是已持久化但尚未创建下一 attempt 的事实。恢复仅重建 timer；
+	// 不把它当作 IDLE，也不默认重跑可能已产生副作用的旧 attempt。
+	var retryPlans []retryPlan
+	for _, task := range tasks {
+		if task.Status == types.TaskRetryWait {
+			if task.NextRunAt == nil {
+				return e.failRecoveryWorkflow(workflow.WorkflowID, fmt.Sprintf("retry wait task %q lacks next_run_at", task.TaskID))
+			}
+			if workflow.DeadlineAt != nil && !workflow.DeadlineAt.After(e.nowUTC()) {
+				return e.failExpiredRetryWait(workflow.WorkflowID, task.TaskID, "recovery: workflow deadline elapsed before retry")
+			}
+			retryPlans = append(retryPlans, retryPlan{workflowID: workflow.WorkflowID, taskID: task.TaskID, nextRunAt: *task.NextRunAt})
+		}
+	}
+	if len(retryPlans) > 0 {
+		e.scheduleRetryPlans(retryPlans)
+		return nil
+	}
+	if err := markCompletedNodes(dag, completed); err != nil {
+		return e.failRecoveryWorkflow(workflow.WorkflowID, err.Error())
+	}
+	if dag.Done() {
+		return e.transitionWorkflowStatusWithRetry(workflow.WorkflowID, types.WorkflowCompleted, "")
+	}
+	if workflow.Status == types.WorkflowPending {
+		if err := e.transitionWorkflowStatusWithRetry(workflow.WorkflowID, types.WorkflowRunning, ""); err != nil {
+			return err
+		}
+	}
+	e.startRecoveredRun(workflow.WorkflowID, dag)
+	return nil
+}
+
+func (e *Engine) abandonOldAttempt(ctx context.Context, attempt repository.TaskAttempt) error {
+	task, err := e.getWorkflowTask(ctx, attempt.WorkflowID, attempt.TaskID)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	attemptStatus := types.TaskAttemptLost
+	failureKind := types.TaskFailureLost
+	reason := "recovery: previous Engine exited after launch was authorized; execution result is unknown and may have side effects"
+	if attempt.Status == types.TaskAttemptPrepared {
+		attemptStatus = types.TaskAttemptAbandoned
+		failureKind = types.TaskFailureAbandoned
+		reason = "recovery: previous Engine exited before executor was authorized to launch a process"
+	}
+	return e.stateStore.RunInTx(ctx, func(txCtx context.Context, tx repository.TxStore) error {
+		if _, err := tx.TransitionTaskAttempt(txCtx, repository.TaskAttemptTransition{
+			AttemptID:       attempt.AttemptID,
+			ExpectedVersion: attempt.Version,
+			ToStatus:        attemptStatus,
+			FailureKind:     failureKind,
+			ErrorSummary:    reason,
+			FinishedAt:      &now,
+			RecoveredAt:     &now,
+			RecoveryReason:  reason,
+			UpdatedAt:       now,
+		}); err != nil {
+			return err
+		}
+		if task.Status == types.TaskFinished || task.Status == types.TaskErrored || task.Status == types.TaskCancelled {
+			return nil
+		}
+		_, err := tx.TransitionTaskStatus(txCtx, repository.TaskStatusTransition{
+			WorkflowID:      task.WorkflowID,
+			TaskID:          task.TaskID,
+			ExpectedVersion: task.Version,
+			ToStatus:        types.TaskErrored,
+			CurrentStep:     "recovery-" + string(attemptStatus),
+			Error:           reason,
+			FinishedAt:      &now,
+			UpdatedAt:       now,
+		})
+		return err
+	})
+}
+
+func (e *Engine) classifyRecoveryTasks(ctx context.Context, workflowID string, definition repository.WorkflowDefinition, tasks []repository.WorkflowTask) (map[string]bool, types.WorkflowStatus, string, error) {
+	byID := make(map[string]repository.WorkflowTask, len(tasks))
+	for _, task := range tasks {
+		byID[task.TaskID] = task
+	}
+	if len(byID) != len(definition.Tasks) {
+		return nil, "", "", errors.New("recovery: task snapshots do not match definition")
+	}
+	completed := make(map[string]bool, len(tasks))
+	for _, taskDef := range definition.Tasks {
+		task, ok := byID[taskDef.TaskID]
+		if !ok {
+			return nil, "", "", fmt.Errorf("recovery: task snapshot %q is missing", taskDef.TaskID)
+		}
+		switch task.Status {
+		case types.TaskIdle:
+			attempts, err := e.stateStore.ListTaskAttempts(ctx, workflowID, task.TaskID)
+			if err != nil {
+				return nil, "", "", err
+			}
+			if len(attempts) != 0 {
+				return nil, "", "", fmt.Errorf("recovery: idle task %q has historical attempt state", task.TaskID)
+			}
+		case types.TaskFinished:
+			attempts, err := e.stateStore.ListTaskAttempts(ctx, workflowID, task.TaskID)
+			if err != nil {
+				return nil, "", "", err
+			}
+			if len(attempts) == 0 || attempts[len(attempts)-1].Status != types.TaskAttemptSucceeded {
+				return nil, "", "", fmt.Errorf("recovery: finished task %q lacks a succeeded attempt", task.TaskID)
+			}
+			completed[task.TaskID] = true
+		case types.TaskCancelled:
+			return nil, types.WorkflowCancelled, "recovery: task cancellation was already persisted", nil
+		case types.TaskErrored:
+			return nil, types.WorkflowFailed, "recovery: task failure was already persisted", nil
+		case types.TaskRunning:
+			return nil, "", "", fmt.Errorf("recovery: task %q is RUNNING without an active attempt", task.TaskID)
+		case types.TaskRetryWait:
+			if task.NextRunAt == nil || task.NextAttemptNumber == 0 {
+				return nil, types.WorkflowFailed, fmt.Sprintf("recovery: retry wait task %q has incomplete retry plan", task.TaskID), nil
+			}
+			attempts, err := e.stateStore.ListTaskAttempts(ctx, workflowID, task.TaskID)
+			if err != nil {
+				return nil, "", "", err
+			}
+			if len(attempts) == 0 {
+				return nil, types.WorkflowFailed, fmt.Sprintf("recovery: retry wait task %q has no completed attempt", task.TaskID), nil
+			}
+			var policy *types.RetryPolicy
+			for _, definitionTask := range definition.Tasks {
+				if definitionTask.TaskID == task.TaskID {
+					policy = definitionTask.Retry
+					break
+				}
+			}
+			last := attempts[len(attempts)-1]
+			result := types.TaskResult{TaskID: task.TaskID, FailureKind: last.FailureKind, ExitCode: last.ExitCode}
+			if !repository.IsTerminalTaskAttemptStatus(last.Status) || last.Status == types.TaskAttemptSucceeded ||
+				policy == nil || task.NextAttemptNumber != last.AttemptNumber+1 || !retryAllowed(policy, last, result) {
+				return nil, types.WorkflowFailed, fmt.Sprintf("recovery: retry wait task %q has invalid or non-retryable plan", task.TaskID), nil
+			}
+			if task.NextAttemptNumber > policy.MaxAttempts {
+				return nil, types.WorkflowFailed, fmt.Sprintf("recovery: retry wait task %q exceeds max attempts", task.TaskID), nil
+			}
+		default:
+			return nil, "", "", fmt.Errorf("recovery: task %q has unknown status %q", task.TaskID, task.Status)
+		}
+	}
+	return completed, "", "", nil
+}
+
+func (e *Engine) failRecoveryWorkflow(workflowID, reason string) error {
+	return e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowFailed, "recovery: "+reason)
+}
+
+func (e *Engine) finalizeRetryWaitTask(workflowID, taskID, reason string) error {
+	task, err := e.getWorkflowTask(context.Background(), workflowID, taskID)
+	if err != nil || task.Status != types.TaskRetryWait {
+		return err
+	}
+	now := e.nowUTC()
+	_, err = e.stateStore.TransitionTaskStatus(context.Background(), repository.TaskStatusTransition{
+		WorkflowID: workflowID, TaskID: taskID, ExpectedVersion: task.Version,
+		ToStatus: types.TaskErrored, CurrentStep: "retry-recovery-failed", Error: reason,
+		FinishedAt: &now, UpdatedAt: now,
+	})
+	return err
+}
+
+func (e *Engine) startRecoveredRun(workflowID string, dag *orchestrator.DAG) {
+	e.startWorkflowRun(workflowID, dag)
+}
+
+func dagFromDefinition(definition repository.WorkflowDefinition) (*orchestrator.DAG, error) {
+	tasks := make([]orchestrator.TaskDef, 0, len(definition.Tasks))
+	for _, task := range definition.Tasks {
+		var timeout *time.Duration
+		if task.Timeout != nil {
+			value := *task.Timeout
+			timeout = &value
+		}
+		tasks = append(tasks, orchestrator.TaskDef{
+			ID:        task.TaskID,
+			Script:    task.Script,
+			Timeout:   timeout,
+			DependsOn: append([]string(nil), task.DependsOn...),
+			Retry:     cloneRetryPolicy(task.Retry),
+			Executor:  task.Executor,
+			Image:     task.Image,
+		})
+	}
+	return orchestrator.BuildDAG(orchestrator.WorkflowDef{Tasks: tasks})
+}
+
+func markCompletedNodes(dag *orchestrator.DAG, completed map[string]bool) error {
+	for len(completed) > 0 {
+		ready := dag.Ready()
+		sort.Strings(ready)
+		progressed := false
+		for _, taskID := range ready {
+			if !completed[taskID] {
+				continue
+			}
+			if _, err := dag.MarkDone(taskID); err != nil {
+				return err
+			}
+			delete(completed, taskID)
+			progressed = true
+		}
+		if !progressed {
+			return errors.New("recovery: completed task states violate persisted dependency order")
+		}
+	}
+	return nil
+}
+
+func joinRecoveryReasons(reasons []string) string {
+	sort.Strings(reasons)
+	if len(reasons) == 0 {
+		return ""
+	}
+	result := reasons[0]
+	for _, reason := range reasons[1:] {
+		result += "; " + reason
+	}
+	return result
+}

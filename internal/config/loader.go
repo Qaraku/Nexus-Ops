@@ -3,7 +3,11 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/nexus-ops/nexus-ops/pkg/types"
 
 	"gopkg.in/yaml.v3"
 )
@@ -22,6 +26,19 @@ var defaults = Config{
 		WorkflowTimeout:     5 * time.Minute,
 		TaskTimeout:         5 * time.Minute,
 		SchedulerBufferSize: 100,
+	},
+	Execution: ExecutionConfig{
+		DefaultExecutor:        types.TaskExecutorLocal,
+		MaxCapturedOutputBytes: 1 << 20,
+		MaxLogBytesPerAttempt:  4 << 20,
+		Docker: DockerExecutorConfig{
+			Binary:             "docker",
+			Network:            "none",
+			WorkspaceMountPath: "/workspace",
+			WorkspaceReadOnly:  true,
+			ReadOnlyRootFS:     true,
+			TmpfsSize:          "64m",
+		},
 	},
 	Webhook: WebhookConfig{
 		Enabled:       false,
@@ -67,11 +84,47 @@ func (c *Config) validate() error {
 	if c.Orchestrator.MaxConcurrentTasks <= 0 {
 		return fmt.Errorf("max_concurrent_tasks must be > 0")
 	}
+	if c.Orchestrator.MaxConcurrentTasksPerWorkflow < 0 {
+		return fmt.Errorf("max_concurrent_tasks_per_workflow must be >= 0")
+	}
 	if c.Orchestrator.WorkflowTimeout <= 0 {
 		return fmt.Errorf("workflow_timeout must be > 0")
 	}
 	if c.Orchestrator.TaskTimeout <= 0 {
 		return fmt.Errorf("task_timeout must be > 0")
+	}
+	if c.Execution.DefaultExecutor != types.TaskExecutorLocal && c.Execution.DefaultExecutor != types.TaskExecutorDocker {
+		return fmt.Errorf("invalid execution.default_executor: %q", c.Execution.DefaultExecutor)
+	}
+	if c.Execution.MaxCapturedOutputBytes <= 0 || c.Execution.MaxCapturedOutputBytes > 32<<20 {
+		return fmt.Errorf("execution.max_captured_output_bytes must be between 1 and %d", 32<<20)
+	}
+	if c.Execution.MaxLogBytesPerAttempt <= 0 || c.Execution.MaxLogBytesPerAttempt > 64<<20 {
+		return fmt.Errorf("execution.max_log_bytes_per_attempt must be between 1 and %d", 64<<20)
+	}
+	docker := c.Execution.Docker
+	if strings.TrimSpace(docker.Binary) == "" {
+		return fmt.Errorf("execution.docker.binary is required")
+	}
+	if strings.TrimSpace(docker.Network) == "" {
+		return fmt.Errorf("execution.docker.network is required")
+	}
+	if docker.CPULimit < 0 {
+		return fmt.Errorf("execution.docker.cpu_limit must be >= 0")
+	}
+	if docker.PidsLimit < 0 {
+		return fmt.Errorf("execution.docker.pids_limit must be >= 0")
+	}
+	if docker.WorkspaceHostPath != "" {
+		if !filepath.IsAbs(docker.WorkspaceHostPath) {
+			return fmt.Errorf("execution.docker.workspace_host_path must be absolute")
+		}
+		if !filepath.IsAbs(docker.WorkspaceMountPath) {
+			return fmt.Errorf("execution.docker.workspace_mount_path must be absolute")
+		}
+	}
+	if c.Execution.DefaultExecutor == types.TaskExecutorDocker && strings.TrimSpace(docker.DefaultImage) == "" {
+		return fmt.Errorf("execution.docker.default_image is required when Docker is the default executor")
 	}
 	// 仅在开启 Webhook 时校验其子配置。
 	if c.Webhook.Enabled {

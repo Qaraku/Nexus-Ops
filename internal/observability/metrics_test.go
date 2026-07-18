@@ -76,6 +76,20 @@ func TestCounterRender(t *testing.T) {
 	}
 }
 
+func TestGaugeSetAddAndRender(t *testing.T) {
+	g := NewGauge("active_tasks", "Current active tasks")
+	g.Set(2, "pool", "global")
+	g.Add(-1, "pool", "global")
+	if got := g.Value("pool", "global"); got != 1 {
+		t.Fatalf("Gauge value = %d, want 1", got)
+	}
+	var sb strings.Builder
+	g.render(&sb)
+	if output := sb.String(); !strings.Contains(output, "# TYPE active_tasks gauge") || !strings.Contains(output, `active_tasks{pool="global"} 1`) {
+		t.Fatalf("Gauge render = %q", output)
+	}
+}
+
 // ── Histogram 测试 ─────────────────────────────────────────
 
 func TestHistogramObserve(t *testing.T) {
@@ -200,6 +214,9 @@ func TestNewEngineMetrics(t *testing.T) {
 	if m.ToolInvocations == nil {
 		t.Fatal("ToolInvocations is nil")
 	}
+	if m.ActiveWorkflows == nil || m.GlobalTaskSlotsInUse == nil || m.GlobalTaskSlotsWaiting == nil {
+		t.Fatal("expected Engine gauge metrics")
+	}
 
 	// 校验指标可被正常渲染输出。
 	handler := m.Registry.Handler()
@@ -214,6 +231,9 @@ func TestNewEngineMetrics(t *testing.T) {
 	}
 	if !strings.Contains(body, "nexus_task_duration_seconds") {
 		t.Fatalf("missing nexus_task_duration_seconds:\n%s", body)
+	}
+	if !strings.Contains(body, "nexus_global_task_slots_in_use") {
+		t.Fatalf("missing nexus_global_task_slots_in_use:\n%s", body)
 	}
 }
 

@@ -96,6 +96,83 @@ func (c *Counter) render(sb *strings.Builder) {
 }
 
 // ──────────────────────────────────────────────────────────────
+// Gauge
+// ──────────────────────────────────────────────────────────────
+
+// Gauge represents an instantaneous value that may increase or decrease,
+// unlike Counter which is reserved for monotonic totals.
+type Gauge struct {
+	name   string
+	help   string
+	mu     sync.RWMutex
+	values map[string]*atomic.Int64
+}
+
+// NewGauge creates a gauge metric.
+func NewGauge(name, help string) *Gauge {
+	return &Gauge{name: name, help: help, values: make(map[string]*atomic.Int64)}
+}
+
+// Set stores the current value for a label set.
+func (g *Gauge) Set(value int64, labels ...string) {
+	g.value(labels).Store(value)
+}
+
+// Add changes the current value for a label set.
+func (g *Gauge) Add(delta int64, labels ...string) {
+	g.value(labels).Add(delta)
+}
+
+// Inc increments the current value by one.
+func (g *Gauge) Inc(labels ...string) {
+	g.Add(1, labels...)
+}
+
+// Value returns the current value for a label set.
+func (g *Gauge) Value(labels ...string) int64 {
+	key := labelsKey(labels)
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	if value, ok := g.values[key]; ok {
+		return value.Load()
+	}
+	return 0
+}
+
+func (g *Gauge) value(labels []string) *atomic.Int64 {
+	key := labelsKey(labels)
+	g.mu.RLock()
+	value, ok := g.values[key]
+	g.mu.RUnlock()
+	if ok {
+		return value
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if value, ok = g.values[key]; ok {
+		return value
+	}
+	value = &atomic.Int64{}
+	g.values[key] = value
+	return value
+}
+
+func (g *Gauge) render(sb *strings.Builder) {
+	fmt.Fprintf(sb, "# HELP %s %s\n", g.name, g.help)
+	fmt.Fprintf(sb, "# TYPE %s gauge\n", g.name)
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	for _, key := range sortedKeys(g.values) {
+		value := g.values[key]
+		if key == "" {
+			fmt.Fprintf(sb, "%s %d\n", g.name, value.Load())
+		} else {
+			fmt.Fprintf(sb, "%s{%s} %d\n", g.name, key, value.Load())
+		}
+	}
+}
+
+// ──────────────────────────────────────────────────────────────
 // Histogram
 // ──────────────────────────────────────────────────────────────
 
@@ -247,6 +324,15 @@ func (r *Registry) MustRegisterCounter(name, help string) *Counter {
 	r.metrics = append(r.metrics, c)
 	r.mu.Unlock()
 	return c
+}
+
+// MustRegisterGauge creates, registers and returns Gauge.
+func (r *Registry) MustRegisterGauge(name, help string) *Gauge {
+	g := NewGauge(name, help)
+	r.mu.Lock()
+	r.metrics = append(r.metrics, g)
+	r.mu.Unlock()
+	return g
 }
 
 // MustRegisterHistogram 创建、注册并返回 Histogram。

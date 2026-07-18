@@ -2,13 +2,26 @@ package engine
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/nexus-ops/nexus-ops/internal/config"
+	"github.com/nexus-ops/nexus-ops/internal/executor"
+	"github.com/nexus-ops/nexus-ops/internal/observability"
+	"github.com/nexus-ops/nexus-ops/internal/orchestrator"
+	"github.com/nexus-ops/nexus-ops/internal/repository"
+	"github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
@@ -116,4 +129,1194 @@ func TestEngine_InvalidYAML(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for invalid workflow YAML")
 	}
+}
+
+func TestEngine_ConfiguresGlobalTaskSlotsAndMetrics(t *testing.T) {
+	cfg := testCfg
+	cfg.MaxConcurrentTasks = 1
+	cfg.MaxConcurrentTasksPerWorkflow = 1
+	eng := NewWithStore(cfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	metrics := observability.NewEngineMetrics()
+	eng.SetMetrics(metrics)
+
+	if snapshot := eng.globalTaskSlots.Snapshot(); snapshot.Capacity != 1 || snapshot.InUse != 0 || snapshot.Waiting != 0 {
+		t.Fatalf("global task slots = %+v, want idle capacity 1", snapshot)
+	}
+	if got := metrics.GlobalTaskSlotsCapacity.Value(); got != 1 {
+		t.Fatalf("global task slot capacity metric = %d, want 1", got)
+	}
+	if got := metrics.GlobalTaskSlotsInUse.Value(); got != 0 {
+		t.Fatalf("global task slot in-use metric = %d, want 0", got)
+	}
+	if err := eng.globalTaskSlots.Acquire(context.Background(), "workflow-a"); err != nil {
+		t.Fatalf("Acquire() error: %v", err)
+	}
+	if got := metrics.GlobalTaskSlotsInUse.Value(); got != 1 {
+		t.Fatalf("global task slot in-use metric after acquire = %d, want 1", got)
+	}
+	waitingCtx, waitingCancel := context.WithCancel(context.Background())
+	waitResult := make(chan error, 1)
+	go func() { waitResult <- eng.globalTaskSlots.Acquire(waitingCtx, "workflow-b") }()
+	waitForGlobalSlotMetric(t, metrics, "waiting", 1)
+	waitingCancel()
+	if err := <-waitResult; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled slot Acquire() error = %v, want context.Canceled", err)
+	}
+	waitForGlobalSlotMetric(t, metrics, "waiting", 0)
+	eng.globalTaskSlots.Release()
+	waitForGlobalSlotMetric(t, metrics, "in_use", 0)
+}
+
+func waitForGlobalSlotMetric(t *testing.T, metrics *observability.EngineMetrics, name string, want int64) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		var got int64
+		switch name {
+		case "waiting":
+			got = metrics.GlobalTaskSlotsWaiting.Value()
+		case "in_use":
+			got = metrics.GlobalTaskSlotsInUse.Value()
+		default:
+			t.Fatalf("unknown slot metric %q", name)
+		}
+		if got == want {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatalf("global slot metric %s = %d, want %d", name, slotMetricValue(metrics, name), want)
+}
+
+func slotMetricValue(metrics *observability.EngineMetrics, name string) int64 {
+	if name == "waiting" {
+		return metrics.GlobalTaskSlotsWaiting.Value()
+	}
+	return metrics.GlobalTaskSlotsInUse.Value()
+}
+
+func TestEngine_DockerExecutorFreezesResolvedImageInDefinition(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "docker.log")
+	t.Setenv("NEXUSOPS_FAKE_DOCKER_LOG", logPath)
+	binary := writeEngineFakeDocker(t, `printf '%s\n' "$*" >> "$NEXUSOPS_FAKE_DOCKER_LOG"`)
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New(), WithExecutionConfig(config.ExecutionConfig{
+		DefaultExecutor: types.TaskExecutorDocker,
+		Docker: config.DockerExecutorConfig{
+			Binary:       binary,
+			DefaultImage: "bash:5.2",
+			Network:      "none",
+		},
+	}))
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), []byte("name: docker\ntasks:\n  - id: task\n    script: \"printf docker\"\n"))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	definition, err := eng.GetWorkflowDefinition(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetWorkflowDefinition() error: %v", err)
+	}
+	if len(definition.Tasks) != 1 || definition.Tasks[0].Executor != types.TaskExecutorDocker || definition.Tasks[0].Image != "bash:5.2" {
+		t.Fatalf("resolved execution snapshot = %+v, want Docker/bash:5.2", definition.Tasks)
+	}
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read fake Docker invocation: %v", err)
+	}
+	if !strings.Contains(string(data), "bash:5.2 bash -c printf docker") {
+		t.Fatalf("Docker invocation %q does not use frozen image and script", data)
+	}
+}
+
+func writeEngineFakeDocker(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "docker")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nset -eu\n"+body+"\n"), 0755); err != nil {
+		t.Fatalf("write fake Docker: %v", err)
+	}
+	return path
+}
+
+func TestEngine_ConcurrentSubmitRetriesInitialTransaction(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng := New(testCfg, logger)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := eng.Shutdown(ctx); err != nil {
+			t.Errorf("Shutdown() error: %v", err)
+		}
+	}()
+
+	const submissions = 32
+	start := make(chan struct{})
+	type submitResult struct {
+		id  string
+		err error
+	}
+	results := make(chan submitResult, submissions)
+	workflow := []byte("name: concurrent\ntasks:\n  - id: task\n    script: \"true\"\n")
+
+	var wg sync.WaitGroup
+	for range submissions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			id, err := eng.SubmitWorkflow(context.Background(), workflow)
+			results <- submitResult{id: id, err: err}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+
+	ids := make([]string, 0, submissions)
+	seen := make(map[string]struct{}, submissions)
+	for result := range results {
+		if result.err != nil {
+			t.Fatalf("concurrent SubmitWorkflow() error: %v", result.err)
+		}
+		if result.id == "" {
+			t.Fatal("SubmitWorkflow() returned an empty workflow ID")
+		}
+		if _, exists := seen[result.id]; exists {
+			t.Fatalf("duplicate workflow ID: %s", result.id)
+		}
+		seen[result.id] = struct{}{}
+		ids = append(ids, result.id)
+	}
+
+	for _, id := range ids {
+		snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+		if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Status != types.TaskFinished {
+			t.Fatalf("workflow %s has incomplete initial task state: %+v", id, snapshot.Tasks)
+		}
+	}
+}
+
+func TestEngine_InitialPersistenceFailureDoesNotExecuteScript(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "initial-persist-side-effect")
+	store := &faultStore{Store: inmemory.New(), failInitialSave: true}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+
+	_, err := eng.SubmitWorkflow(context.Background(), markerWorkflow(marker))
+	if err == nil {
+		t.Fatal("SubmitWorkflow() error = nil, want initial persistence failure")
+	}
+	assertFileAbsent(t, marker)
+}
+
+func TestEngine_RunningTransitionFailureDoesNotExecuteScript(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "running-transition-side-effect")
+	store := &faultStore{Store: inmemory.New(), failRunningTransition: true}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+
+	id, err := eng.SubmitWorkflow(context.Background(), countingMarkerWorkflow(marker))
+	if err == nil {
+		t.Fatal("SubmitWorkflow() error = nil, want RUNNING transition failure")
+	}
+	if id == "" {
+		t.Fatal("SubmitWorkflow() returned empty ID after durable initial persistence")
+	}
+
+	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	if snapshot.Workflow.Error == "" {
+		t.Fatal("failed workflow should retain a startup error")
+	}
+	assertFileAbsent(t, marker)
+}
+
+func TestEngine_TaskStartGateFailureDoesNotExecuteScript(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "task-start-side-effect")
+	downstreamMarker := filepath.Join(t.TempDir(), "downstream-side-effect")
+	store := &faultStore{Store: inmemory.New(), failTaskStartTransition: true}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = eng.Shutdown(ctx)
+	}()
+
+	id, err := eng.SubmitWorkflow(context.Background(), workflowWithDependentScripts(
+		"touch "+shellQuote(marker),
+		"touch "+shellQuote(downstreamMarker),
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+
+	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	if len(snapshot.Tasks) != 2 || snapshot.Tasks[0].Status != types.TaskIdle || snapshot.Tasks[1].Status != types.TaskErrored {
+		t.Fatalf("task start gate failure was not persisted: %+v", snapshot.Tasks)
+	}
+	assertFileAbsent(t, marker)
+	assertFileAbsent(t, downstreamMarker)
+}
+
+func TestEngine_CompletionPersistenceFailureConvergesToFailed(t *testing.T) {
+	store := &faultStore{Store: inmemory.New(), failCompletedTransition: true}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = eng.Shutdown(ctx)
+	}()
+
+	id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript("true"))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+
+	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	if !strings.Contains(snapshot.Workflow.Error, "persist workflow completed state") {
+		t.Fatalf("workflow failure does not explain completion persistence error: %q", snapshot.Workflow.Error)
+	}
+}
+
+func TestEngine_ShutdownCancelsWorkflowAndProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	childPIDFile := filepath.Join(dir, "child.pid")
+	workflow := workflowWithScript(fmt.Sprintf(
+		"sleep 30 & child=$!; printf '%%s' \"$child\" > %s; wait \"$child\"",
+		shellQuote(childPIDFile),
+	))
+
+	eng := New(testCfg, discardedLogger())
+	id, err := eng.SubmitWorkflow(context.Background(), workflow)
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+
+	pidText := waitForFile(t, childPIDFile)
+	pid, err := strconv.Atoi(strings.TrimSpace(pidText))
+	if err != nil || pid <= 0 {
+		t.Fatalf("invalid child pid %q: %v", pidText, err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := eng.Shutdown(shutdownCtx); err != nil {
+		t.Fatalf("Shutdown() error: %v", err)
+	}
+	if err := eng.Shutdown(context.Background()); err != nil {
+		t.Fatalf("second Shutdown() error: %v", err)
+	}
+
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
+	waitForProcessExit(t, pid)
+
+	_, err = eng.SubmitWorkflow(context.Background(), workflowWithScript("true"))
+	if !errors.Is(err, ErrShuttingDown) {
+		t.Fatalf("SubmitWorkflow() after shutdown error = %v, want ErrShuttingDown", err)
+	}
+}
+
+func TestEngine_ShutdownHonorsDeadlineForUncooperativeExecutor(t *testing.T) {
+	eng := New(testCfg, discardedLogger())
+	started := make(chan struct{})
+	release := make(chan struct{})
+	eng.scheduler = orchestrator.NewScheduler(
+		1,
+		testCfg.WorkflowTimeout,
+		testCfg.TaskTimeout,
+		func(_ context.Context, task orchestrator.TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+			close(started)
+			<-release // 故意忽略 context，验证 Engine 的等待 deadline 不会无限阻塞。
+			return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: true}
+		},
+		discardedLogger(),
+	)
+
+	id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript("true"))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("uncooperative executor did not start")
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := eng.Shutdown(shutdownCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Shutdown() error = %v, want context deadline exceeded", err)
+	}
+
+	close(release)
+	finishCtx, finishCancel := context.WithTimeout(context.Background(), time.Second)
+	defer finishCancel()
+	if err := eng.Shutdown(finishCtx); err != nil {
+		t.Fatalf("Shutdown() after release error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
+}
+
+func TestEngine_TaskAttemptPersistsExitOutcomeAndLogs(t *testing.T) {
+	store := inmemory.New()
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript("printf 'out\\n'; printf 'err\\n' >&2; exit 7"))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 {
+		t.Fatalf("attempt count = %d, want 1", len(attempts))
+	}
+	attempt := attempts[0]
+	if attempt.Status != types.TaskAttemptFailed || attempt.FailureKind != types.TaskFailureExitNonZero {
+		t.Fatalf("attempt outcome = (%s, %s), want (FAILED, EXIT_NON_ZERO)", attempt.Status, attempt.FailureKind)
+	}
+	if attempt.ExitCode == nil || *attempt.ExitCode != 7 {
+		t.Fatalf("attempt exit code = %v, want 7", attempt.ExitCode)
+	}
+	if attempt.StartedAt == nil || attempt.FinishedAt == nil {
+		t.Fatalf("attempt timestamps missing: %+v", attempt)
+	}
+	if attempt.EngineInstanceID != eng.InstanceID() || attempt.LogReference == "" {
+		t.Fatalf("attempt execution identity/log reference missing: %+v", attempt)
+	}
+
+	logs, err := store.ListTaskAttemptLogs(context.Background(), attempt.AttemptID, 20)
+	if err != nil {
+		t.Fatalf("ListTaskAttemptLogs() error: %v", err)
+	}
+	var hasStdout, hasStderr bool
+	for _, log := range logs {
+		if log.AttemptID != attempt.AttemptID {
+			t.Fatalf("log attempt id = %q, want %q", log.AttemptID, attempt.AttemptID)
+		}
+		hasStdout = hasStdout || log.Step == "stdout"
+		hasStderr = hasStderr || log.Step == "stderr"
+	}
+	if !hasStdout || !hasStderr {
+		t.Fatalf("attempt logs must retain stdout and stderr: %+v", logs)
+	}
+}
+
+func TestEngine_BoundsAttemptLogsAndCapturedOutput(t *testing.T) {
+	store := inmemory.New()
+	eng := NewWithStore(testCfg, discardedLogger(), store, WithExecutionConfig(config.ExecutionConfig{
+		MaxCapturedOutputBytes: 10,
+		MaxLogBytesPerAttempt:  32,
+	}))
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript("yes x|head -n 20"))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("attempts = %+v, %v; want one attempt", attempts, err)
+	}
+	attempt := attempts[0]
+	if !strings.Contains(attempt.Output, "[stdout capture truncated at 10 bytes]") {
+		t.Fatalf("attempt output = %q, want capture truncation marker", attempt.Output)
+	}
+
+	logs, err := store.ListTaskAttemptLogs(context.Background(), attempt.AttemptID, 100)
+	if err != nil {
+		t.Fatalf("ListTaskAttemptLogs() error: %v", err)
+	}
+	var persistedBytes int
+	var truncated bool
+	for _, log := range logs {
+		if log.AttemptID != attempt.AttemptID {
+			t.Fatalf("log %+v is not associated with attempt %s", log, attempt.AttemptID)
+		}
+		if log.Step == "log_truncated" {
+			truncated = true
+			continue
+		}
+		persistedBytes += len(log.Content)
+	}
+	if !truncated {
+		t.Fatalf("logs = %+v, want one log_truncated marker", logs)
+	}
+	if persistedBytes > 32 {
+		t.Fatalf("persisted log bytes = %d, want <= 32", persistedBytes)
+	}
+}
+
+func TestEngine_AttemptCreationFailureDoesNotExecuteScript(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "attempt-create-side-effect")
+	store := &faultStore{Store: inmemory.New(), failCreateAttempt: true}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), countingMarkerWorkflow(marker))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	assertFileAbsent(t, marker)
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 0 {
+		t.Fatalf("attempt creation failure left attempts: %+v", attempts)
+	}
+}
+
+func TestEngine_ResultPersistenceFailureMarksAttemptWithoutRerun(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "result-persist-side-effect")
+	store := &faultStore{Store: inmemory.New(), failAttemptResult: true}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), countingMarkerWorkflow(marker))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("script executions = %d, want 1", got)
+	}
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptPersistenceFailed || attempts[0].FailureKind != types.TaskFailureStatePersistence {
+		t.Fatalf("attempt after result persistence failure = %+v", attempts)
+	}
+}
+
+func TestEngine_TaskAttemptClassifiesStartFailureAndTimeout(t *testing.T) {
+	startMarker := filepath.Join(t.TempDir(), "start-failure-side-effect")
+	startStore := inmemory.New()
+	startEngine := NewWithStore(testCfg, discardedLogger(), startStore)
+	startEngine.scheduler = orchestrator.NewScheduler(
+		1,
+		testCfg.WorkflowTimeout,
+		testCfg.TaskTimeout,
+		func(_ context.Context, task orchestrator.TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+			return types.TaskResult{TaskID: task.ID, ExecutorID: task.ID, Error: "injected process start failure", FailureKind: types.TaskFailureStart}
+		},
+		discardedLogger(),
+	)
+	id, err := startEngine.SubmitWorkflow(context.Background(), markerWorkflow(startMarker))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() start failure error: %v", err)
+	}
+	waitForWorkflowStatus(t, startEngine, id, types.WorkflowFailed)
+	assertFileAbsent(t, startMarker)
+	startAttempts, err := startStore.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() start failure error: %v", err)
+	}
+	if len(startAttempts) != 1 || startAttempts[0].Status != types.TaskAttemptStartFailed || startAttempts[0].FailureKind != types.TaskFailureStart {
+		t.Fatalf("start failure attempt = %+v", startAttempts)
+	}
+	shutdownEngineForTest(t, startEngine)
+
+	timeoutCfg := testCfg
+	timeoutCfg.TaskTimeout = 50 * time.Millisecond
+	timeoutCfg.WorkflowTimeout = time.Second
+	timeoutStore := inmemory.New()
+	timeoutEngine := NewWithStore(timeoutCfg, discardedLogger(), timeoutStore)
+	defer shutdownEngineForTest(t, timeoutEngine)
+	timeoutID, err := timeoutEngine.SubmitWorkflow(context.Background(), workflowWithScript("sleep 1"))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() timeout error: %v", err)
+	}
+	waitForWorkflowStatus(t, timeoutEngine, timeoutID, types.WorkflowFailed)
+	timeoutAttempts, err := timeoutStore.ListTaskAttempts(context.Background(), timeoutID, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() timeout error: %v", err)
+	}
+	if len(timeoutAttempts) != 1 || timeoutAttempts[0].Status != types.TaskAttemptTimedOut || timeoutAttempts[0].FailureKind != types.TaskFailureTimeout || timeoutAttempts[0].ExitSignal == "" {
+		t.Fatalf("timeout attempt = %+v", timeoutAttempts)
+	}
+}
+
+func TestEngine_RecoveryAbandonsPreparedAttemptWithoutExecutingScript(t *testing.T) {
+	store := inmemory.New()
+	marker := filepath.Join(t.TempDir(), "prepared-recovery-side-effect")
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	id := "wf-prepared-recovery"
+	seedRecoverableWorkflow(t, eng1, id, countingMarkerWorkflow(marker), false)
+	if err := eng1.prepareTaskAttempt(context.Background(), id, "task"); err != nil {
+		t.Fatalf("prepareTaskAttempt() error: %v", err)
+	}
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	waitForWorkflowStatus(t, eng2, id, types.WorkflowFailed)
+	assertFileAbsent(t, marker)
+
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptAbandoned || attempts[0].FailureKind != types.TaskFailureAbandoned || attempts[0].RecoveredAt == nil {
+		t.Fatalf("prepared attempt recovery = %+v", attempts)
+	}
+	recoveredAt := *attempts[0].RecoveredAt
+	if err := eng2.Recover(context.Background()); err != nil {
+		t.Fatalf("second Recover() error: %v", err)
+	}
+	again, _ := store.ListTaskAttempts(context.Background(), id, "task")
+	if len(again) != 1 || again[0].RecoveredAt == nil || !again[0].RecoveredAt.Equal(recoveredAt) {
+		t.Fatalf("recovery was not idempotent: %+v", again)
+	}
+}
+
+func TestEngine_RecoveryMarksRunningAttemptLostWithoutRerun(t *testing.T) {
+	store := inmemory.New()
+	marker := filepath.Join(t.TempDir(), "lost-recovery-side-effect")
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	id := "wf-lost-recovery"
+	seedRecoverableWorkflow(t, eng1, id, markerWorkflow(marker), true)
+	if err := eng1.prepareTaskAttempt(context.Background(), id, "task"); err != nil {
+		t.Fatalf("prepareTaskAttempt() error: %v", err)
+	}
+	if err := eng1.startTaskAttempt(context.Background(), id, "task"); err != nil {
+		t.Fatalf("startTaskAttempt() error: %v", err)
+	}
+	if err := exec.Command("bash", "-c", "printf 'once\\n' >> "+shellQuote(marker)).Run(); err != nil {
+		t.Fatalf("simulate task side effect: %v", err)
+	}
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	waitForWorkflowStatus(t, eng2, id, types.WorkflowFailed)
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("side effects after recovery = %d, want 1", got)
+	}
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptLost || attempts[0].FailureKind != types.TaskFailureLost {
+		t.Fatalf("running attempt recovery = %+v", attempts)
+	}
+	if err := eng2.Recover(context.Background()); err != nil {
+		t.Fatalf("second Recover() error: %v", err)
+	}
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("recovery reran lost task, side effects = %d", got)
+	}
+}
+
+func TestEngine_RecoveryStartsWorkflowWithNoAttempts(t *testing.T) {
+	store := inmemory.New()
+	marker := filepath.Join(t.TempDir(), "safe-recovery-side-effect")
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	id := "wf-safe-recovery"
+	seedRecoverableWorkflow(t, eng1, id, countingMarkerWorkflow(marker), false)
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	waitForWorkflowStatus(t, eng2, id, types.WorkflowCompleted)
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("safe recovery executions = %d, want 1", got)
+	}
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptSucceeded {
+		t.Fatalf("safe recovery attempt = %+v", attempts)
+	}
+}
+
+func TestEngine_RecoveryContinuesOnlyDownstreamOfPersistedSuccess(t *testing.T) {
+	store := inmemory.New()
+	firstMarker := filepath.Join(t.TempDir(), "first-side-effect")
+	secondMarker := filepath.Join(t.TempDir(), "second-side-effect")
+	workflow := workflowWithDependentScripts(
+		"printf 'first\\n' >> "+shellQuote(firstMarker),
+		"printf 'second\\n' >> "+shellQuote(secondMarker),
+	)
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	id := "wf-partial-recovery"
+	seedRecoverableWorkflow(t, eng1, id, workflow, true)
+	if err := eng1.prepareTaskAttempt(context.Background(), id, "task"); err != nil {
+		t.Fatalf("prepareTaskAttempt() error: %v", err)
+	}
+	if err := eng1.startTaskAttempt(context.Background(), id, "task"); err != nil {
+		t.Fatalf("startTaskAttempt() error: %v", err)
+	}
+	if err := exec.Command("bash", "-c", "printf 'first\\n' >> "+shellQuote(firstMarker)).Run(); err != nil {
+		t.Fatalf("simulate first task side effect: %v", err)
+	}
+	if err := eng1.persistTaskResult(id, types.TaskResult{TaskID: "task", ExecutorID: "task", Success: true}); err != nil {
+		t.Fatalf("persistTaskResult() error: %v", err)
+	}
+	eng1.forgetActiveAttempt(id, "task")
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	waitForWorkflowStatus(t, eng2, id, types.WorkflowCompleted)
+	if got := countFileLines(t, firstMarker); got != 1 {
+		t.Fatalf("persisted successful task reran %d times", got)
+	}
+	if got := countFileLines(t, secondMarker); got != 1 {
+		t.Fatalf("downstream task executions = %d, want 1", got)
+	}
+	firstAttempts, _ := store.ListTaskAttempts(context.Background(), id, "task")
+	secondAttempts, _ := store.ListTaskAttempts(context.Background(), id, "downstream")
+	if len(firstAttempts) != 1 || len(secondAttempts) != 1 {
+		t.Fatalf("attempt history after partial recovery: first=%+v second=%+v", firstAttempts, secondAttempts)
+	}
+}
+
+func TestEngine_RecoveryDoesNotRerunSucceededOrCancelledAttempts(t *testing.T) {
+	store := inmemory.New()
+	completedMarker := filepath.Join(t.TempDir(), "completed-side-effect")
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	completedID, err := eng1.SubmitWorkflow(context.Background(), countingMarkerWorkflow(completedMarker))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng1, completedID, types.WorkflowCompleted)
+	if got := countFileLines(t, completedMarker); got != 1 {
+		t.Fatalf("completed task executions = %d, want 1", got)
+	}
+
+	cancelledMarker := filepath.Join(t.TempDir(), "cancelled-side-effect")
+	cancelledID, err := eng1.SubmitWorkflow(context.Background(), workflowWithScript("printf 'once\\n' >> "+shellQuote(cancelledMarker)+"; sleep 30"))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForFile(t, cancelledMarker)
+	shutdownEngineForTest(t, eng1)
+	waitForWorkflowStatus(t, eng1, cancelledID, types.WorkflowCancelled)
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	if got := countFileLines(t, completedMarker); got != 1 {
+		t.Fatalf("recovery reran completed task: %d", got)
+	}
+	if got := countFileLines(t, cancelledMarker); got != 1 {
+		t.Fatalf("recovery reran cancelled task: %d", got)
+	}
+	completedAttempts, _ := store.ListTaskAttempts(context.Background(), completedID, "task")
+	cancelledAttempts, _ := store.ListTaskAttempts(context.Background(), cancelledID, "task")
+	if len(completedAttempts) != 1 || completedAttempts[0].Status != types.TaskAttemptSucceeded {
+		t.Fatalf("completed attempt changed: %+v", completedAttempts)
+	}
+	if len(cancelledAttempts) != 1 || cancelledAttempts[0].Status != types.TaskAttemptCancelled {
+		t.Fatalf("cancelled attempt changed: %+v", cancelledAttempts)
+	}
+}
+
+func TestEngine_ExplicitRetryCreatesIndependentAttempts(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "retry-count")
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), retryWorkflow(
+		"printf 'run\\n' >> "+shellQuote(marker)+"; if [ \"$(wc -l < "+shellQuote(marker)+")\" -eq 1 ]; then exit 7; fi",
+		2, "[EXIT_NON_ZERO]", "[7]", "10ms",
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	if snapshot.Tasks[0].Status != types.TaskFinished {
+		t.Fatalf("task status = %s, want FINISHED", snapshot.Tasks[0].Status)
+	}
+	if got := countFileLines(t, marker); got != 2 {
+		t.Fatalf("real script executions = %d, want 2", got)
+	}
+	attempts, err := eng.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 2 || attempts[0].AttemptNumber != 1 || attempts[1].AttemptNumber != 2 ||
+		attempts[0].Status != types.TaskAttemptFailed || attempts[1].Status != types.TaskAttemptSucceeded ||
+		attempts[0].AttemptID == attempts[1].AttemptID {
+		t.Fatalf("attempt history = %+v", attempts)
+	}
+	for _, attempt := range attempts {
+		logs, err := eng.ListTaskAttemptLogs(context.Background(), attempt.AttemptID, 20)
+		if err != nil || len(logs) == 0 {
+			t.Fatalf("attempt %s logs = %+v, %v; want attempt-scoped logs", attempt.AttemptID, logs, err)
+		}
+		for _, log := range logs {
+			if log.AttemptID != attempt.AttemptID {
+				t.Fatalf("log %+v is associated with the wrong attempt", log)
+			}
+		}
+	}
+}
+
+func TestEngine_DefaultFailureDoesNotRetry(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "default-no-retry")
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript("printf 'run\\n' >> "+shellQuote(marker)+"; exit 7"))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("real script executions = %d, want 1", got)
+	}
+	attempts, _ := eng.ListTaskAttempts(context.Background(), id, "task")
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptFailed {
+		t.Fatalf("attempt history = %+v", attempts)
+	}
+}
+
+func TestEngine_ExplicitStartFailureRetriesWithoutFirstScriptSideEffect(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "start-retry")
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	calls := 0
+	eng.scheduler = orchestrator.NewScheduler(1, testCfg.WorkflowTimeout, testCfg.TaskTimeout,
+		func(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+			calls++
+			if calls == 1 {
+				return types.TaskResult{TaskID: task.ID, ExecutorID: task.ID, Error: "injected exec.Start failure", FailureKind: types.TaskFailureStart}
+			}
+			return executor.New(task.ID, discardedLogger()).Execute(ctx, task, events)
+		}, discardedLogger())
+	id, err := eng.SubmitWorkflow(context.Background(), retryWorkflow(
+		"printf 'run\\n' >> "+shellQuote(marker),
+		2, "[START_FAILURE]", "[]", "10ms",
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("first failed start ran a script or retry ran too often: executions=%d", got)
+	}
+	attempts, _ := eng.ListTaskAttempts(context.Background(), id, "task")
+	if len(attempts) != 2 || attempts[0].Status != types.TaskAttemptStartFailed || attempts[1].Status != types.TaskAttemptSucceeded {
+		t.Fatalf("start retry attempts = %+v", attempts)
+	}
+}
+
+func TestEngine_ExplicitTimeoutRetryCreatesSecondAttempt(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "timeout-retry")
+	cfg := testCfg
+	cfg.TaskTimeout = 30 * time.Millisecond
+	cfg.WorkflowTimeout = time.Second
+	eng := NewWithStore(cfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	id, err := eng.SubmitWorkflow(context.Background(), retryWorkflow(
+		"printf 'run\\n' >> "+shellQuote(marker)+"; if [ \"$(wc -l < "+shellQuote(marker)+")\" -eq 1 ]; then sleep 1; fi",
+		2, "[TIMEOUT]", "[]", "10ms",
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	if got := countFileLines(t, marker); got != 2 {
+		t.Fatalf("timeout retry executions = %d, want 2", got)
+	}
+	attempts, _ := eng.ListTaskAttempts(context.Background(), id, "task")
+	if len(attempts) != 2 || attempts[0].Status != types.TaskAttemptTimedOut || attempts[1].Status != types.TaskAttemptSucceeded {
+		t.Fatalf("timeout retry attempts = %+v", attempts)
+	}
+}
+
+func TestEngine_CancelRetryWaitPreventsSecondExecution(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "cancel-retry")
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	id, err := eng.SubmitWorkflow(context.Background(), retryWorkflow(
+		"printf 'run\\n' >> "+shellQuote(marker)+"; exit 7",
+		2, "[EXIT_NON_ZERO]", "[7]", "500ms",
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForTaskStatus(t, eng, id, types.TaskRetryWait)
+	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+		t.Fatalf("CancelWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
+	time.Sleep(600 * time.Millisecond)
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("cancelled retry executed %d times, want 1", got)
+	}
+}
+
+func TestEngine_ShutdownPreservesRetryWaitForRecovery(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "recover-retry")
+	store := inmemory.New()
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	id, err := eng1.SubmitWorkflow(context.Background(), retryWorkflow(
+		"printf 'run\\n' >> "+shellQuote(marker)+"; if [ \"$(wc -l < "+shellQuote(marker)+")\" -eq 1 ]; then exit 7; fi",
+		2, "[EXIT_NON_ZERO]", "[7]", "150ms",
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForTaskStatus(t, eng1, id, types.TaskRetryWait)
+	shutdownEngineForTest(t, eng1)
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	waitForWorkflowStatus(t, eng2, id, types.WorkflowCompleted)
+	if got := countFileLines(t, marker); got != 2 {
+		t.Fatalf("recovered retry executions = %d, want 2", got)
+	}
+	attempts, _ := eng2.ListTaskAttempts(context.Background(), id, "task")
+	if len(attempts) != 2 || attempts[1].AttemptNumber != 2 {
+		t.Fatalf("attempt history after recovery = %+v", attempts)
+	}
+}
+
+func TestEngine_DuplicateRetryWakeupsCreateOneNextAttempt(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "duplicate-wakeup")
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	id, err := eng.SubmitWorkflow(context.Background(), retryWorkflow(
+		"printf 'run\\n' >> "+shellQuote(marker)+"; if [ \"$(wc -l < "+shellQuote(marker)+")\" -eq 1 ]; then exit 7; fi",
+		2, "[EXIT_NON_ZERO]", "[7]", "100ms",
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForTaskStatus(t, eng, id, types.TaskRetryWait)
+	// These are duplicate early wakeups. The durable due-time check must not
+	// create an attempt before the timer, and the later timer must create only one.
+	eng.launchRetryWorkflow(id, "task")
+	eng.launchRetryWorkflow(id, "task")
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	if got := countFileLines(t, marker); got != 2 {
+		t.Fatalf("duplicate wakeups executed script %d times, want 2", got)
+	}
+	attempts, _ := eng.ListTaskAttempts(context.Background(), id, "task")
+	if len(attempts) != 2 {
+		t.Fatalf("attempt count = %d, want 2: %+v", len(attempts), attempts)
+	}
+}
+
+func TestEngine_MaxAttemptsEndsInFinalFailure(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "max-attempts")
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	id, err := eng.SubmitWorkflow(context.Background(), retryWorkflow(
+		"printf 'run\\n' >> "+shellQuote(marker)+"; exit 7",
+		2, "[EXIT_NON_ZERO]", "[7]", "10ms",
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	if got := countFileLines(t, marker); got != 2 {
+		t.Fatalf("real script executions = %d, want max_attempts=2", got)
+	}
+	attempts, _ := eng.ListTaskAttempts(context.Background(), id, "task")
+	if len(attempts) != 2 || attempts[1].Status != types.TaskAttemptFailed {
+		t.Fatalf("final attempt history = %+v", attempts)
+	}
+}
+
+func TestEngine_DeadlineTooCloseDoesNotScheduleRetry(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "deadline-retry")
+	cfg := testCfg
+	cfg.WorkflowTimeout = 100 * time.Millisecond
+	cfg.TaskTimeout = time.Second
+	eng := NewWithStore(cfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	id, err := eng.SubmitWorkflow(context.Background(), retryWorkflow(
+		"printf 'run\\n' >> "+shellQuote(marker)+"; sleep 0.08; exit 7",
+		2, "[EXIT_NON_ZERO]", "[7]", "50ms",
+	))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("deadline exhausted task executed %d times, want 1", got)
+	}
+	snapshot, err := eng.GetWorkflowSnapshot(context.Background(), id)
+	if err != nil || snapshot.Tasks[0].Status != types.TaskErrored || snapshot.Tasks[0].NextRunAt != nil {
+		t.Fatalf("deadline final task snapshot = %+v, %v", snapshot.Tasks, err)
+	}
+}
+
+func TestEngine_WorkflowFailureClearsPendingRetryPlan(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "blocked-retry")
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New())
+	defer shutdownEngineForTest(t, eng)
+	workflow := []byte(fmt.Sprintf(`name: parallel-failure
+tasks:
+  - id: retrying
+    script: %q
+    retry:
+      max_attempts: 2
+      initial_backoff: "100ms"
+      max_backoff: "100ms"
+      multiplier: 1
+      retry_on: [EXIT_NON_ZERO]
+      retry_exit_codes: [7]
+  - id: fatal
+    script: "sleep 0.03; exit 8"
+`, "printf 'run\\n' >> "+shellQuote(marker)+"; exit 7"))
+	id, err := eng.SubmitWorkflow(context.Background(), workflow)
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	time.Sleep(150 * time.Millisecond)
+	snapshot, err := eng.GetWorkflowSnapshot(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range snapshot.Tasks {
+		if task.TaskID == "retrying" && (task.Status != types.TaskErrored || task.NextRunAt != nil) {
+			t.Fatalf("retry task after workflow failure = %+v", task)
+		}
+	}
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("blocked retry executed %d times, want 1", got)
+	}
+}
+
+func seedRecoverableWorkflow(t *testing.T, eng *Engine, workflowID string, workflow []byte, running bool) {
+	t.Helper()
+	dag, err := orchestrator.ParseWorkflow(workflow)
+	if err != nil {
+		t.Fatalf("ParseWorkflow() error: %v", err)
+	}
+	if err := eng.persistInitialWorkflow(context.Background(), workflowID, workflow, dag, time.Now().UTC()); err != nil {
+		t.Fatalf("persistInitialWorkflow() error: %v", err)
+	}
+	if running {
+		if err := eng.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowRunning, ""); err != nil {
+			t.Fatalf("transitionWorkflowStatusWithRetry() error: %v", err)
+		}
+	}
+}
+
+func shutdownEngineForTest(t *testing.T, eng *Engine) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := eng.Shutdown(ctx); err != nil {
+		t.Fatalf("Shutdown() error: %v", err)
+	}
+}
+
+func countFileLines(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile(%s) error: %v", path, err)
+	}
+	return len(strings.Fields(strings.TrimSpace(string(data))))
+}
+
+type faultStore struct {
+	repository.Store
+
+	failInitialSave         bool
+	failRunningTransition   bool
+	failTaskStartTransition bool
+	failCompletedTransition bool
+	failCreateAttempt       bool
+	failAttemptResult       bool
+}
+
+func (s *faultStore) RunInTx(ctx context.Context, fn func(context.Context, repository.TxStore) error) error {
+	if !s.failInitialSave && !s.failTaskStartTransition && !s.failCreateAttempt && !s.failAttemptResult {
+		return s.Store.RunInTx(ctx, fn)
+	}
+	return s.Store.RunInTx(ctx, func(txCtx context.Context, tx repository.TxStore) error {
+		return fn(txCtx, faultTx{
+			TxStore:                 tx,
+			failSaveWorkflow:        s.failInitialSave,
+			failTaskStartTransition: s.failTaskStartTransition,
+			failCreateAttempt:       s.failCreateAttempt,
+			failAttemptResult:       s.failAttemptResult,
+		})
+	})
+}
+
+func (s *faultStore) TransitionWorkflowStatus(ctx context.Context, transition repository.WorkflowStatusTransition) (repository.Workflow, error) {
+	if s.failRunningTransition && transition.ToStatus == types.WorkflowRunning {
+		return repository.Workflow{}, errors.New("injected workflow RUNNING persistence failure")
+	}
+	if s.failCompletedTransition && transition.ToStatus == types.WorkflowCompleted {
+		s.failCompletedTransition = false
+		return repository.Workflow{}, errors.New("injected workflow COMPLETED persistence failure")
+	}
+	return s.Store.TransitionWorkflowStatus(ctx, transition)
+}
+
+func (s *faultStore) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
+	if s.failTaskStartTransition && transition.ToStatus == types.TaskRunning {
+		return repository.WorkflowTask{}, errors.New("injected task RUNNING persistence failure")
+	}
+	return s.Store.TransitionTaskStatus(ctx, transition)
+}
+
+type faultTx struct {
+	repository.TxStore
+	failSaveWorkflow        bool
+	failTaskStartTransition bool
+	failCreateAttempt       bool
+	failAttemptResult       bool
+}
+
+func (tx faultTx) SaveWorkflow(ctx context.Context, workflow repository.Workflow) error {
+	if tx.failSaveWorkflow {
+		return errors.New("injected initial workflow persistence failure")
+	}
+	return tx.TxStore.SaveWorkflow(ctx, workflow)
+}
+
+func (tx faultTx) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
+	if tx.failTaskStartTransition && transition.ToStatus == types.TaskRunning {
+		return repository.WorkflowTask{}, errors.New("injected task RUNNING persistence failure")
+	}
+	return tx.TxStore.TransitionTaskStatus(ctx, transition)
+}
+
+func (tx faultTx) CreateTaskAttempt(ctx context.Context, attempt repository.TaskAttempt) error {
+	if tx.failCreateAttempt {
+		return errors.New("injected task attempt creation failure")
+	}
+	return tx.TxStore.CreateTaskAttempt(ctx, attempt)
+}
+
+func (tx faultTx) TransitionTaskAttempt(ctx context.Context, transition repository.TaskAttemptTransition) (repository.TaskAttempt, error) {
+	if tx.failAttemptResult && transition.ToStatus == types.TaskAttemptSucceeded {
+		return repository.TaskAttempt{}, errors.New("injected task attempt result persistence failure")
+	}
+	return tx.TxStore.TransitionTaskAttempt(ctx, transition)
+}
+
+func discardedLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func markerWorkflow(marker string) []byte {
+	return workflowWithScript("touch " + shellQuote(marker))
+}
+
+func countingMarkerWorkflow(marker string) []byte {
+	return workflowWithScript("printf 'once\\n' >> " + shellQuote(marker))
+}
+
+func workflowWithScript(script string) []byte {
+	return []byte(fmt.Sprintf("name: lifecycle-test\ntasks:\n  - id: task\n    script: %q\n", script))
+}
+
+func workflowWithDependentScripts(first, second string) []byte {
+	return []byte(fmt.Sprintf(
+		"name: lifecycle-dependency-test\ntasks:\n  - id: task\n    script: %q\n  - id: downstream\n    script: %q\n    depends_on: [task]\n",
+		first,
+		second,
+	))
+}
+
+func retryWorkflow(script string, maxAttempts int, retryOn, exitCodes, backoff string) []byte {
+	return []byte(fmt.Sprintf(`name: retry-test
+tasks:
+  - id: task
+    script: %q
+    retry:
+      max_attempts: %d
+      initial_backoff: %q
+      max_backoff: %q
+      multiplier: 1
+      jitter: 0
+      retry_on: %s
+      retry_exit_codes: %s
+`, script, maxAttempts, backoff, backoff, retryOn, exitCodes))
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\\\''") + "'"
+}
+
+func assertFileAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("script side effect exists at %s, stat error = %v", path, err)
+	}
+}
+
+func waitForWorkflowStatus(t *testing.T, eng *Engine, workflowID string, want types.WorkflowStatus) repository.WorkflowSnapshot {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshot, err := eng.GetWorkflowSnapshot(context.Background(), workflowID)
+		if err == nil && snapshot.Workflow.Status == want {
+			return snapshot
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	snapshot, err := eng.GetWorkflowSnapshot(context.Background(), workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowSnapshot(%s) error: %v", workflowID, err)
+	}
+	t.Fatalf("workflow %s status = %s, want %s (error=%q)", workflowID, snapshot.Workflow.Status, want, snapshot.Workflow.Error)
+	return repository.WorkflowSnapshot{}
+}
+
+func waitForTaskStatus(t *testing.T, eng *Engine, workflowID string, want types.TaskStatus) repository.WorkflowSnapshot {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshot, err := eng.GetWorkflowSnapshot(context.Background(), workflowID)
+		if err == nil && len(snapshot.Tasks) == 1 && snapshot.Tasks[0].Status == want {
+			return snapshot
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snapshot, err := eng.GetWorkflowSnapshot(context.Background(), workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowSnapshot(%s) error: %v", workflowID, err)
+	}
+	t.Fatalf("workflow %s task status = %s, want %s", workflowID, snapshot.Tasks[0].Status, want)
+	return repository.WorkflowSnapshot{}
+}
+
+func waitForFile(t *testing.T, path string) string {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			return string(data)
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("ReadFile(%s) error: %v", path, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s", path)
+	return ""
+}
+
+func waitForProcessExit(t *testing.T, pid int) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		err := syscall.Kill(pid, 0)
+		if errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("check process %d: %v", pid, err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("process %d is still present after shutdown", pid)
 }

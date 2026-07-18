@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nexus-ops/nexus-ops/internal/circuitbreaker"
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
 	"github.com/nexus-ops/nexus-ops/internal/health"
@@ -100,36 +99,9 @@ func main() {
 	}
 
 	// --- 5. 初始化引擎 ---
-	eng := engine.NewWithStore(cfg.Orchestrator, logger, stateStore)
+	eng := engine.NewWithStore(cfg.Orchestrator, logger, stateStore, engine.WithExecutionConfig(cfg.Execution))
 	eng.SetMetrics(engineMetrics)
-
-	// --- 6a. 初始化工具执行熔断器 ---
-	cbMaxFail := cfg.CircuitBreaker.MaxFailures
-	if cbMaxFail <= 0 {
-		cbMaxFail = 5
-	}
-	cbTimeout := cfg.CircuitBreaker.Timeout
-	if cbTimeout <= 0 {
-		cbTimeout = 30 * time.Second
-	}
-	toolBreaker := circuitbreaker.New(circuitbreaker.Config{
-		MaxFailures: cbMaxFail,
-		Timeout:     cbTimeout,
-		OnStateChange: func(from, to circuitbreaker.State) {
-			logger.Warn("circuit breaker state change",
-				"from", from.String(),
-				"to", to.String(),
-			)
-			if to == circuitbreaker.Open {
-				engineMetrics.CircuitBreakerTrips.Inc("name", "tools")
-			}
-		},
-	})
-	eng.SetCircuitBreaker(toolBreaker)
-	eng.OnCircuitReject(func() {
-		engineMetrics.CircuitBreakerRejections.Inc("name", "tools")
-	})
-	logger.Info("circuit breaker initialized", "max_failures", cbMaxFail, "timeout", cbTimeout)
+	logger.Info("task executor configured", "default", cfg.Execution.DefaultExecutor, "docker_network", cfg.Execution.Docker.Network)
 
 	// --- 7. 启动健康检查服务（存活、就绪、指标） ---
 	healthSrv := health.New(logger)
@@ -222,11 +194,18 @@ func main() {
 	<-ctx.Done()
 
 	logger.Info("shutdown signal received, draining connections...")
-	// 按依赖顺序回收资源，避免未完成请求被硬中断。
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer shutdownCancel()
+
+	// Engine 先停止接收并取消工作流，确保执行器进程组有机会收敛并写入终态；
+	// 网络与存储的关闭仅由 main 负责协调，不承载工作流生命周期逻辑。
+	if err := eng.Shutdown(shutdownCtx); err != nil {
+		logger.Error("engine shutdown did not complete cleanly", "error", err)
+	}
 	grpcSrv.GracefulStop()
-	wsGateway.Shutdown(context.Background())
+	_ = wsGateway.Shutdown(shutdownCtx)
 	if webhookSrv != nil {
-		_ = webhookSrv.Shutdown(context.Background())
+		_ = webhookSrv.Shutdown(shutdownCtx)
 	}
 	if stateStore != nil {
 		stateStore.Close()
