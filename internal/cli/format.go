@@ -49,6 +49,7 @@ var StepStyles = map[string]StepStyle{
 // EventData 表示渲染执行事件所需的数据字段。
 type EventData struct {
 	TaskID    string
+	AttemptID string
 	Step      string
 	Content   string
 	ToolCall  string
@@ -150,7 +151,11 @@ func (f *Formatter) RenderEvent(ev EventData) string {
 	ts := ev.Timestamp.Format("15:04:05.000")
 
 	taskClr := f.taskColor(ev.TaskID)
-	task := f.c(taskClr+Bold, ev.TaskID)
+	taskLabel := ev.TaskID
+	if ev.AttemptID != "" {
+		taskLabel += " [attempt " + ev.AttemptID + "]"
+	}
+	task := f.c(taskClr+Bold, taskLabel)
 	step := f.c(style.Color+Bold, fmt.Sprintf("%s %s", style.Icon, style.Label))
 	timestamp := f.c(Dim, ts)
 

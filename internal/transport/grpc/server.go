@@ -4,6 +4,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -28,8 +29,8 @@ type Server struct {
 // handler 实现 protobuf 生成的 NexusEngineServer 接口。
 type handler struct {
 	pb.UnimplementedNexusEngineServer
-	engine *engine.Engine
-	logger *slog.Logger
+	engine  *engine.Engine
+	logger  *slog.Logger
 	metrics *observability.EngineMetrics
 }
 
@@ -82,6 +83,9 @@ func (h *handler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflowRequ
 	id, err := h.engine.SubmitWorkflow(ctx, []byte(req.GetWorkflowYaml()))
 	if err != nil {
 		h.logger.Error("SubmitWorkflow failed", "error", err)
+		if errors.Is(err, engine.ErrShuttingDown) {
+			return nil, status.Error(codes.Unavailable, "workflow engine is shutting down")
+		}
 		return nil, status.Errorf(codes.Internal, "submit workflow: %v", err)
 	}
 
@@ -125,15 +129,45 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "%v", err)
 	}
+	definition, err := h.engine.GetWorkflowDefinition(ctx, req.GetWorkflowId())
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "get workflow definition: %v", err)
+	}
+	maxAttempts := make(map[string]uint32, len(definition.Tasks))
+	for _, definitionTask := range definition.Tasks {
+		max := uint32(1)
+		if definitionTask.Retry != nil {
+			max = definitionTask.Retry.MaxAttempts
+		}
+		maxAttempts[definitionTask.TaskID] = max
+	}
 
 	tasks := make([]*pb.TaskStatusEntry, 0, len(snapshot.Tasks))
 	for _, task := range snapshot.Tasks {
+		attempts, err := h.engine.ListTaskAttempts(ctx, req.GetWorkflowId(), task.TaskID)
+		if err != nil {
+			return nil, status.Errorf(codes.Internal, "list task attempts: %v", err)
+		}
+		lastAttempt := uint32(0)
+		if len(attempts) > 0 {
+			lastAttempt = attempts[len(attempts)-1].AttemptNumber
+		}
+		nextRunAt := int64(0)
+		if task.NextRunAt != nil {
+			nextRunAt = task.NextRunAt.Unix()
+		}
 		tasks = append(tasks, &pb.TaskStatusEntry{
-			TaskId:      task.TaskID,
-			Status:      string(task.Status),
-			CurrentStep: task.CurrentStep,
-			Output:      task.Output,
-			Error:       task.Error,
+			TaskId:            task.TaskID,
+			Status:            string(task.Status),
+			CurrentStep:       task.CurrentStep,
+			Output:            task.Output,
+			Error:             task.Error,
+			LastAttemptNumber: lastAttempt,
+			MaxAttempts:       maxAttempts[task.TaskID],
+			RetryWaiting:      task.Status == types.TaskRetryWait,
+			NextRunAtUnix:     nextRunAt,
+			RetryFailureKind:  string(task.RetryFailureKind),
+			RetryDelayMillis:  task.RetryDelay.Milliseconds(),
 		})
 	}
 
@@ -142,6 +176,74 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 		Status:     string(snapshot.Workflow.Status),
 		Tasks:      tasks,
 	}, nil
+}
+
+// CancelWorkflow propagates an explicit user cancellation into both active
+// executors and durable RETRY_WAIT plans.
+func (h *handler) CancelWorkflow(ctx context.Context, req *pb.CancelWorkflowRequest) (*pb.CancelWorkflowResponse, error) {
+	h.incGRPC("CancelWorkflow")
+	if req.GetWorkflowId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "workflow_id is required")
+	}
+	if err := h.engine.CancelWorkflow(ctx, req.GetWorkflowId()); err != nil {
+		return nil, status.Errorf(codes.NotFound, "%v", err)
+	}
+	return &pb.CancelWorkflowResponse{WorkflowId: req.GetWorkflowId(), Status: string(types.WorkflowCancelled)}, nil
+}
+
+// ListTaskAttempts exposes immutable per-execution outcomes; it never returns
+// the mutable task snapshot as a substitute for attempt history.
+func (h *handler) ListTaskAttempts(ctx context.Context, req *pb.ListTaskAttemptsRequest) (*pb.ListTaskAttemptsResponse, error) {
+	h.incGRPC("ListTaskAttempts")
+	if req.GetWorkflowId() == "" || req.GetTaskId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "workflow_id and task_id are required")
+	}
+	attempts, err := h.engine.ListTaskAttempts(ctx, req.GetWorkflowId(), req.GetTaskId())
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound, "%v", err)
+	}
+	entries := make([]*pb.TaskAttemptEntry, 0, len(attempts))
+	for _, attempt := range attempts {
+		entry := &pb.TaskAttemptEntry{
+			AttemptId: attempt.AttemptID, AttemptNumber: attempt.AttemptNumber,
+			Status: string(attempt.Status), FailureKind: string(attempt.FailureKind),
+			ErrorSummary: attempt.ErrorSummary, Output: attempt.Output, ExitSignal: attempt.ExitSignal,
+			CreatedAtUnix: attempt.CreatedAt.Unix(),
+		}
+		if attempt.ExitCode != nil {
+			entry.HasExitCode = true
+			entry.ExitCode = int32(*attempt.ExitCode)
+		}
+		if attempt.StartedAt != nil {
+			entry.StartedAtUnix = attempt.StartedAt.Unix()
+		}
+		if attempt.FinishedAt != nil {
+			entry.FinishedAtUnix = attempt.FinishedAt.Unix()
+		}
+		entries = append(entries, entry)
+	}
+	return &pb.ListTaskAttemptsResponse{Attempts: entries}, nil
+}
+
+// ListTaskAttemptLogs returns append-only logs for one attempt, preserving the
+// stdout/stderr source in Step.
+func (h *handler) ListTaskAttemptLogs(ctx context.Context, req *pb.ListTaskAttemptLogsRequest) (*pb.ListTaskAttemptLogsResponse, error) {
+	h.incGRPC("ListTaskAttemptLogs")
+	if req.GetAttemptId() == "" {
+		return nil, status.Error(codes.InvalidArgument, "attempt_id is required")
+	}
+	logs, err := h.engine.ListTaskAttemptLogs(ctx, req.GetAttemptId(), int(req.GetLimit()))
+	if err != nil {
+		return nil, status.Errorf(codes.NotFound, "%v", err)
+	}
+	entries := make([]*pb.TaskAttemptLogEntry, 0, len(logs))
+	for _, log := range logs {
+		entries = append(entries, &pb.TaskAttemptLogEntry{
+			Id: log.ID, TaskId: log.TaskID, Step: log.Step, Content: log.Content,
+			ToolCall: log.ToolCall, OccurredAtUnix: log.OccurredAt.Unix(),
+		})
+	}
+	return &pb.ListTaskAttemptLogsResponse{Logs: entries}, nil
 }
 
 // StreamEvents 建立服务端流连接，持续推送指定工作流的实时执行事件。
@@ -162,6 +264,7 @@ func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerSt
 	for ev := range ch {
 		pbEvent := &pb.ExecutionEvent{
 			TaskId:        ev.TaskID,
+			AttemptId:     ev.AttemptID,
 			Step:          ev.Step,
 			Content:       ev.Content,
 			ToolCall:      ev.ToolCall,

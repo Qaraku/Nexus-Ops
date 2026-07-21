@@ -15,6 +15,15 @@ service NexusEngine {
   // GetWorkflowStatus 返回工作流当前状态。
   rpc GetWorkflowStatus(GetWorkflowStatusRequest) returns (GetWorkflowStatusResponse);
 
+  // CancelWorkflow 取消一个尚未终态的工作流及其等待重试计划。
+  rpc CancelWorkflow(CancelWorkflowRequest) returns (CancelWorkflowResponse);
+
+  // ListTaskAttempts 返回一个任务不可变的执行历史。
+  rpc ListTaskAttempts(ListTaskAttemptsRequest) returns (ListTaskAttemptsResponse);
+
+  // ListTaskAttemptLogs 返回一次 attempt 的 stdout/stderr 与执行事件。
+  rpc ListTaskAttemptLogs(ListTaskAttemptLogsRequest) returns (ListTaskAttemptLogsResponse);
+
   // StreamEvents 打开服务端流，
   // 持续推送指定工作流的实时执行事件。
   rpc StreamEvents(StreamEventsRequest) returns (stream ExecutionEvent);
@@ -47,6 +56,15 @@ message GetWorkflowStatusRequest {
   string workflow_id = 1;
 }
 
+message CancelWorkflowRequest {
+  string workflow_id = 1;
+}
+
+message CancelWorkflowResponse {
+  string workflow_id = 1;
+  string status = 2;
+}
+
 message GetWorkflowStatusResponse {
   string workflow_id = 1;
   string status = 2;
@@ -59,6 +77,54 @@ message TaskStatusEntry {
   string current_step = 3;
   string output = 4;
   string error = 5;
+	uint32 last_attempt_number = 6;
+	uint32 max_attempts = 7;
+	bool retry_waiting = 8;
+	int64 next_run_at_unix = 9;
+	string retry_failure_kind = 10;
+	int64 retry_delay_millis = 11;
+}
+
+message ListTaskAttemptsRequest {
+  string workflow_id = 1;
+  string task_id = 2;
+}
+
+message TaskAttemptEntry {
+  string attempt_id = 1;
+  uint32 attempt_number = 2;
+  string status = 3;
+  string failure_kind = 4;
+  string error_summary = 5;
+  string output = 6;
+  int32 exit_code = 7;
+  bool has_exit_code = 8;
+  string exit_signal = 9;
+  int64 created_at_unix = 10;
+  int64 started_at_unix = 11;
+  int64 finished_at_unix = 12;
+}
+
+message ListTaskAttemptsResponse {
+  repeated TaskAttemptEntry attempts = 1;
+}
+
+message ListTaskAttemptLogsRequest {
+  string attempt_id = 1;
+  int32 limit = 2;
+}
+
+message TaskAttemptLogEntry {
+  uint64 id = 1;
+  string task_id = 2;
+  string step = 3;
+  string content = 4;
+  string tool_call = 5;
+  int64 occurred_at_unix = 6;
+}
+
+message ListTaskAttemptLogsResponse {
+  repeated TaskAttemptLogEntry logs = 1;
 }
 
 message StreamEventsRequest {
@@ -71,4 +137,5 @@ message ExecutionEvent {
   string content = 3;
   string tool_call = 4;
   int64 timestamp_unix = 5; // Unix 秒级时间戳
+  string attempt_id = 6;
 }

@@ -175,7 +175,7 @@ func TestListWorkflows(t *testing.T) {
 func TestStreamEvents(t *testing.T) {
 	mock := &mockServer{
 		events: []*pb.ExecutionEvent{
-			{TaskId: "t1", Step: "start", Content: "task started", TimestampUnix: time.Now().Unix()},
+			{TaskId: "t1", AttemptId: "att-1", Step: "start", Content: "task started", TimestampUnix: time.Now().Unix()},
 			{TaskId: "t1", Step: "tool", Content: "invoke shell", ToolCall: "shell", TimestampUnix: time.Now().Unix()},
 			{TaskId: "t1", Step: "finish", Content: "task finished", TimestampUnix: time.Now().Unix()},
 			{TaskId: "t1", Step: "finish", Content: "workflow done", TimestampUnix: time.Now().Unix()},
@@ -202,6 +202,9 @@ func TestStreamEvents(t *testing.T) {
 	// 校验事件字段是否正确映射。
 	if received[0].TaskID != "t1" {
 		t.Errorf("event[0].TaskID = %q, want 't1'", received[0].TaskID)
+	}
+	if received[0].AttemptID != "att-1" {
+		t.Errorf("event[0].AttemptID = %q, want 'att-1'", received[0].AttemptID)
 	}
 	if received[1].ToolCall != "shell" {
 		t.Errorf("event[1].ToolCall = %q, want 'shell'", received[1].ToolCall)

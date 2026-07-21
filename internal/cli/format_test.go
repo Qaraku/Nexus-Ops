@@ -60,6 +60,15 @@ func TestRenderEvent_ToolCall(t *testing.T) {
 	}
 }
 
+func TestRenderEvent_IncludesAttemptIDWhenPresent(t *testing.T) {
+	var buf bytes.Buffer
+	f := NewFormatter(&buf, true)
+	result := f.RenderEvent(EventData{TaskID: "task-2", AttemptID: "att-4", Step: "start", Content: "run", Timestamp: time.Now()})
+	if !strings.Contains(result, "attempt att-4") {
+		t.Fatalf("rendered event %q does not identify its attempt", result)
+	}
+}
+
 func TestRenderEvent_LongContent(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, false)

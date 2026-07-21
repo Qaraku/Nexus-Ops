@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net"
 	"strings"
@@ -12,7 +13,9 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 )
 
 var testCfg = config.OrchestratorConfig{
@@ -96,6 +99,22 @@ func TestGRPC_SubmitWorkflow_EmptyYAML(t *testing.T) {
 	}
 }
 
+func TestGRPC_SubmitWorkflow_EngineShuttingDown(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng := engine.New(testCfg, logger)
+	if err := eng.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Engine.Shutdown() error: %v", err)
+	}
+
+	h := &handler{engine: eng, logger: logger}
+	_, err := h.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
+		WorkflowYaml: strings.ReplaceAll(testWorkflowYAML, "\t", "  "),
+	})
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("SubmitWorkflow() code = %s, want %s (error=%v)", status.Code(err), codes.Unavailable, err)
+	}
+}
+
 func TestGRPC_GetWorkflowStatus(t *testing.T) {
 	client, cleanup := startTestServer(t)
 	defer cleanup()
@@ -135,6 +154,39 @@ func TestGRPC_GetWorkflowStatus_NotFound(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error for nonexistent workflow")
+	}
+}
+
+func TestGRPC_AttemptAndAttemptLogQueries(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+	resp, err := client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{WorkflowYaml: strings.ReplaceAll(testWorkflowYAML, "\t", "  ")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statusResp *pb.GetWorkflowStatusResponse
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		statusResp, err = client.GetWorkflowStatus(context.Background(), &pb.GetWorkflowStatusRequest{WorkflowId: resp.GetWorkflowId()})
+		if err == nil && statusResp.GetStatus() == "COMPLETED" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if statusResp == nil || statusResp.GetStatus() != "COMPLETED" || len(statusResp.GetTasks()) != 1 {
+		t.Fatalf("workflow status = %+v, %v", statusResp, err)
+	}
+	task := statusResp.GetTasks()[0]
+	if task.GetLastAttemptNumber() != 1 || task.GetMaxAttempts() != 1 || task.GetRetryWaiting() {
+		t.Fatalf("task retry view = %+v", task)
+	}
+	attempts, err := client.ListTaskAttempts(context.Background(), &pb.ListTaskAttemptsRequest{WorkflowId: resp.GetWorkflowId(), TaskId: task.GetTaskId()})
+	if err != nil || len(attempts.GetAttempts()) != 1 || attempts.GetAttempts()[0].GetStatus() != "SUCCEEDED" {
+		t.Fatalf("attempt response = %+v, %v", attempts, err)
+	}
+	logs, err := client.ListTaskAttemptLogs(context.Background(), &pb.ListTaskAttemptLogsRequest{AttemptId: attempts.GetAttempts()[0].GetAttemptId(), Limit: 20})
+	if err != nil || len(logs.GetLogs()) == 0 {
+		t.Fatalf("attempt logs = %+v, %v", logs, err)
 	}
 }
 
@@ -201,5 +253,11 @@ func TestGRPC_StreamEvents(t *testing.T) {
 
 	if len(events) == 0 {
 		t.Log("no events received (workflow may have completed before stream opened)")
+		return
+	}
+	for _, event := range events {
+		if event.GetAttemptId() == "" {
+			t.Fatalf("stream event %+v has no attempt_id", event)
+		}
 	}
 }
