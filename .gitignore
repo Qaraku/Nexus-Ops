@@ -45,3 +45,4 @@ docker-compose.override.yaml
 .claude/
 .sisyphus/
 CLAUDE.md
+AGENTS.md
