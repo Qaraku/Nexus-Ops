@@ -1,7 +1,7 @@
 # ============================================================
 # Multi-stage Dockerfile for Nexus-Ops server
 # Stage 1: Build the Go binary with all dependencies
-# Stage 2: Minimal scratch image with only the binary + config
+# Stage 2: Runtime image with the optional Docker CLI
 # ============================================================
 
 # --- Stage 1: Builder ---
@@ -20,7 +20,9 @@ RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 \
     go build -mod=vendor -ldflags="-s -w" -o /bin/nexus-server ./cmd/server
 
 # --- Stage 2: Runtime ---
-FROM scratch
+# The daemon is not embedded here. A deployment must explicitly mount or
+# otherwise authorize access to a Docker daemon before enabling DockerExecutor.
+FROM docker:27-cli
 
 # Import CA certificates and timezone data from builder
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/

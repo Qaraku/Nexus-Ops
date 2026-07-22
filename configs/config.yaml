@@ -7,10 +7,31 @@ server:
   log_level: "info"   # debug | info | warn | error
 
 orchestrator:
-  max_concurrent_tasks: 10
+  max_concurrent_tasks: 10 # Engine 全局 task 槽位，不是每个工作流各 10 个
+  max_concurrent_tasks_per_workflow: 0 # 0 表示继承全局上限
   workflow_timeout: "5m"
   task_timeout: "5m"
   scheduler_buffer_size: 100
+
+# 默认保持可信本机模式，避免升级后未安装 Docker 的现有部署无法执行。
+# 将 default_executor 改为 docker 前，必须设置 default_image 并确认服务进程
+# 有权访问 Docker daemon；Docker socket 等同于高权限宿主机访问能力。
+execution:
+  default_executor: local # local | docker
+  max_captured_output_bytes: 1048576 # TaskResult stdout 上限，超出会保留截断标记
+  max_log_bytes_per_attempt: 4194304 # 单次 attempt 持久化事件日志上限
+  docker:
+    binary: "docker"
+    default_image: "" # default_executor=docker 时必填，例如 bash:5.2
+    network: "none"   # 默认禁止容器网络；显式配置网络名才会开放
+    memory_limit: "512m"
+    cpu_limit: 1
+    pids_limit: 128
+    workspace_host_path: "" # 可选绝对目录；为空时不挂载宿主机文件
+    workspace_mount_path: "/workspace"
+    workspace_read_only: true
+    read_only_rootfs: true
+    tmpfs_size: "64m"
 
 webhook:
   enabled: false
@@ -23,7 +44,3 @@ webhook:
 rate_limit:
   rate: 100         # 每秒补充 token 数
   burst: 200        # 桶最大容量（突发上限）
-
-circuit_breaker:
-  max_failures: 5   # 连续失败阈值，达到后熔断
-  timeout: "30s"    # 冷却时间，之后进入半开探测

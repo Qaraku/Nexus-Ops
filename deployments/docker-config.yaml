@@ -10,6 +10,27 @@ server:
 
 orchestrator:
   max_concurrent_tasks: 10
+  max_concurrent_tasks_per_workflow: 0
   workflow_timeout: "5m"
   task_timeout: "5m"
   scheduler_buffer_size: 100
+
+# This profile runs task attempts in disposable Docker containers. The server
+# itself must be started with access to the Docker daemon; do not expose that
+# socket to untrusted users or workloads.
+execution:
+  default_executor: docker
+  max_captured_output_bytes: 1048576
+  max_log_bytes_per_attempt: 4194304
+  docker:
+    binary: "docker"
+    default_image: "bash:5.2"
+    network: "none"
+    memory_limit: "512m"
+    cpu_limit: 1
+    pids_limit: 128
+    workspace_host_path: ""
+    workspace_mount_path: "/workspace"
+    workspace_read_only: true
+    read_only_rootfs: true
+    tmpfs_size: "64m"
