@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -10,8 +12,8 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// retryPlan 是持久化 RETRY_WAIT 记录的内存索引。数据库 task 快照才是事实来源；
-// timer 丢失或重复唤醒都不会改变 attempt 创建的原子门槛。
+// retryPlan is an in-memory wake-up index for a persisted RETRY_WAIT task.
+// The durable task snapshot remains authoritative if timers are lost or fire twice.
 type retryPlan struct {
 	workflowID string
 	taskID     string
@@ -26,7 +28,7 @@ func retryAllowed(policy *types.RetryPolicy, attempt repository.TaskAttempt, res
 	if kind == types.TaskFailureNone {
 		kind = types.TaskFailureExecution
 	}
-	// 结果或副作用不确定，或已被明确取消时永久禁止自动重试。
+	// Never retry cancelled work or outcomes whose side effects are uncertain.
 	switch kind {
 	case types.TaskFailureCancelled, types.TaskFailureLost, types.TaskFailureAbandoned, types.TaskFailureStatePersistence:
 		return false
@@ -122,4 +124,142 @@ func (e *Engine) retryRandom() float64 {
 		return 0.5
 	}
 	return e.random()
+}
+
+// scheduleRetryPlans uses timers only as a wake-up optimization. The task
+// snapshot's RETRY_WAIT + next_run_at remains the durable source of truth.
+func (e *Engine) scheduleRetryPlans(plans []retryPlan) {
+	for _, plan := range plans {
+		if plan.workflowID == "" || plan.taskID == "" || plan.nextRunAt.IsZero() {
+			continue
+		}
+		plan := plan
+		go func() {
+			delay := plan.nextRunAt.Sub(e.nowUTC())
+			if delay < 0 {
+				delay = 0
+			}
+			timer := time.NewTimer(delay)
+			defer timer.Stop()
+			select {
+			case <-e.lifecycle.done():
+				return
+			case <-timer.C:
+				e.launchRetryWorkflow(plan.workflowID, plan.taskID)
+			}
+		}()
+	}
+}
+
+// launchRetryWorkflow re-reads durable state after every wake-up. Duplicate
+// timers and restart recovery can therefore race harmlessly: only RETRY_WAIT
+// tasks that are due can pass prepareTaskAttempt's transaction gate.
+func (e *Engine) launchRetryWorkflow(workflowID, taskID string) {
+	if e.lifecycle.stopped() {
+		return
+	}
+	workflow, err := e.stateStore.GetWorkflow(context.Background(), workflowID)
+	if err != nil || workflow.Status != types.WorkflowRunning {
+		return
+	}
+	if workflow.DeadlineAt != nil && !workflow.DeadlineAt.After(e.nowUTC()) {
+		_ = e.failExpiredRetryWait(workflowID, taskID, "workflow deadline elapsed before retry")
+		return
+	}
+	task, err := e.getWorkflowTask(context.Background(), workflowID, taskID)
+	if err != nil || task.Status != types.TaskRetryWait || task.NextRunAt == nil {
+		return
+	}
+	if task.NextRunAt.After(e.nowUTC()) {
+		e.scheduleRetryPlans([]retryPlan{{workflowID: workflowID, taskID: taskID, nextRunAt: *task.NextRunAt}})
+		return
+	}
+	definition, err := e.stateStore.GetWorkflowDefinition(context.Background(), workflowID)
+	if err != nil {
+		_ = e.failExpiredRetryWait(workflowID, taskID, "retry definition snapshot unavailable: "+err.Error())
+		return
+	}
+	dag, err := dagFromDefinition(definition)
+	if err != nil {
+		_ = e.failExpiredRetryWait(workflowID, taskID, "retry definition snapshot invalid: "+err.Error())
+		return
+	}
+	tasks, err := e.stateStore.GetWorkflowTasks(context.Background(), workflowID)
+	if err != nil {
+		return
+	}
+	completed := make(map[string]bool)
+	for _, snapshot := range tasks {
+		if snapshot.Status == types.TaskFinished {
+			completed[snapshot.TaskID] = true
+		}
+	}
+	if err := markCompletedNodes(dag, completed); err != nil {
+		_ = e.failExpiredRetryWait(workflowID, taskID, "retry dependency snapshot invalid: "+err.Error())
+		return
+	}
+	e.startWorkflowRun(workflowID, dag)
+}
+
+func (e *Engine) startWorkflowRun(workflowID string, dag *orchestrator.DAG) {
+	// Share SubmitWorkflow's submission gate so every registered run is visible
+	// to lifecycle shutdown before the WaitGroup can be observed.
+	releaseSubmission, err := e.lifecycle.guardSubmission()
+	if err != nil {
+		return
+	}
+	defer releaseSubmission()
+	workflowCtx, registered := e.lifecycle.registerRun(workflowID)
+	if !registered {
+		return
+	}
+	e.subscribers.openWorkflow(workflowID)
+	go func() {
+		plans := e.runWorkflow(workflowCtx, workflowID, dag)
+		e.lifecycle.finishRun(workflowID)
+		e.scheduleRetryPlans(plans)
+	}()
+}
+
+func (e *Engine) failExpiredRetryWait(workflowID, taskID, reason string) error {
+	task, err := e.getWorkflowTask(context.Background(), workflowID, taskID)
+	if err != nil || task.Status != types.TaskRetryWait {
+		return err
+	}
+	now := e.nowUTC()
+	if _, err := e.stateStore.TransitionTaskStatus(context.Background(), repository.TaskStatusTransition{
+		WorkflowID: workflowID, TaskID: taskID, ExpectedVersion: task.Version,
+		ToStatus: types.TaskErrored, CurrentStep: "retry-deadline-elapsed", Error: reason,
+		FinishedAt: &now, UpdatedAt: now,
+	}); err != nil {
+		return err
+	}
+	return e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowFailed, reason)
+}
+
+// settleRetryWaits prevents a terminal workflow from retaining executable
+// waiting plans. It is deliberately not used by normal Shutdown, where plans
+// must survive for the next Engine instance.
+func (e *Engine) settleRetryWaits(workflowID string, workflowStatus types.WorkflowStatus, reason string) error {
+	tasks, err := e.stateStore.GetWorkflowTasks(context.Background(), workflowID)
+	if err != nil {
+		return err
+	}
+	target := types.TaskErrored
+	if workflowStatus == types.WorkflowCancelled {
+		target = types.TaskCancelled
+	}
+	now := e.nowUTC()
+	for _, task := range tasks {
+		if task.Status != types.TaskRetryWait {
+			continue
+		}
+		if _, err := e.stateStore.TransitionTaskStatus(context.Background(), repository.TaskStatusTransition{
+			WorkflowID: workflowID, TaskID: task.TaskID, ExpectedVersion: task.Version,
+			ToStatus: target, CurrentStep: "retry-blocked", Error: reason, FinishedAt: &now, UpdatedAt: now,
+		}); err != nil && !errors.Is(err, repository.ErrVersionConflict) {
+			return err
+		}
+	}
+	return nil
 }

@@ -758,7 +758,7 @@ func TestEngine_RecoveryContinuesOnlyDownstreamOfPersistedSuccess(t *testing.T) 
 	if err := eng1.persistTaskResult(id, types.TaskResult{TaskID: "task", ExecutorID: "task", Success: true}); err != nil {
 		t.Fatalf("persistTaskResult() error: %v", err)
 	}
-	eng1.forgetActiveAttempt(id, "task")
+	eng1.attempts.forget(id, "task")
 
 	eng2 := NewWithStore(testCfg, discardedLogger(), store)
 	defer shutdownEngineForTest(t, eng2)

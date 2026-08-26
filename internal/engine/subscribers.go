@@ -1,13 +1,15 @@
 package engine
 
 import (
+	"context"
+	"fmt"
 	"sync"
 
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// subscriberHub 负责管理工作流事件订阅关系。
-// 该结构独立于 Engine 主逻辑，避免把并发控制与业务状态耦合在一起。
+// subscriberHub owns the in-process workflow event subscription registry.
+// It keeps subscriber concurrency control out of the workflow state machine.
 type subscriberHub struct {
 	mu          sync.RWMutex
 	subscribers map[string]map[chan types.ExecutionEvent]struct{}
@@ -19,6 +21,31 @@ func newSubscriberHub() *subscriberHub {
 		subscribers: make(map[string]map[chan types.ExecutionEvent]struct{}),
 		closed:      make(map[string]bool),
 	}
+}
+
+// Subscribe returns an event stream for a workflow. Terminal workflows return
+// an already-closed channel because no further execution events can arrive.
+func (e *Engine) Subscribe(workflowID string) (<-chan types.ExecutionEvent, func(), error) {
+	if e.stateStore == nil {
+		return nil, nil, errStateStoreNotConfigured
+	}
+
+	workflow, err := e.stateStore.GetWorkflow(context.Background(), workflowID)
+	if err != nil {
+		return nil, nil, fmt.Errorf("engine: subscribe workflow %q: %w", workflowID, err)
+	}
+
+	ch := make(chan types.ExecutionEvent, 64)
+	if isTerminalWorkflowStatus(workflow.Status) {
+		close(ch)
+		return ch, func() {}, nil
+	}
+
+	e.subscribers.add(workflowID, ch)
+	cancel := func() {
+		e.subscribers.remove(workflowID, ch)
+	}
+	return ch, cancel, nil
 }
 
 func (h *subscriberHub) openWorkflow(workflowID string) {
@@ -71,7 +98,7 @@ func (h *subscriberHub) broadcast(workflowID string, ev types.ExecutionEvent) {
 		select {
 		case ch <- ev:
 		default:
-			// 订阅端慢消费时丢弃事件，优先保证主执行链路不会被阻塞。
+			// Drop events for slow subscribers so the execution path never blocks.
 		}
 	}
 }

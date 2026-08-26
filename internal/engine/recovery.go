@@ -12,9 +12,9 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// Recover 扫描上次服务退出时尚未终态的工作流。它只在没有外部副作用证据时
-// 重新入队 IDLE 任务；任何 PREPARED/RUNNING attempt 都会被明确终结而非重跑。
-// NewWithStore 在开始接收提交前同步调用它。重复扫描不会创建新的 attempt。
+// Recover scans workflows left non-terminal by a previous Engine process.
+// IDLE tasks may be resumed, while PREPARED/RUNNING attempts are explicitly
+// resolved instead of replayed. NewWithStore runs recovery before accepting submissions.
 func (e *Engine) Recover(ctx context.Context) error {
 	if e.stateStore == nil {
 		return errStateStoreNotConfigured
@@ -42,8 +42,7 @@ func (e *Engine) recoverWorkflow(ctx context.Context, workflow repository.Workfl
 	var recoveryReasons []string
 	for _, attempt := range activeAttempts {
 		if attempt.EngineInstanceID == e.instanceID {
-			// 显式重复调用 Recover 时，当前 Engine 仍拥有运行中的 attempt；不
-			// 把它误判为旧实例，也不重新入队同一任务。
+			// A repeated Recover call must not treat attempts owned by this Engine as stale.
 			return nil
 		}
 		if err := e.abandonOldAttempt(ctx, attempt); err != nil {
@@ -98,8 +97,8 @@ func (e *Engine) recoverWorkflow(ctx context.Context, workflow repository.Workfl
 		}
 		return e.transitionWorkflowStatusWithRetry(workflow.WorkflowID, terminalStatus, reason)
 	}
-	// RETRY_WAIT 是已持久化但尚未创建下一 attempt 的事实。恢复仅重建 timer；
-	// 不把它当作 IDLE，也不默认重跑可能已产生副作用的旧 attempt。
+	// RETRY_WAIT is durable state for a future attempt. Recovery rebuilds only
+	// the wake-up timer and never treats it as IDLE or replays a previous attempt.
 	var retryPlans []retryPlan
 	for _, task := range tasks {
 		if task.Status == types.TaskRetryWait {
