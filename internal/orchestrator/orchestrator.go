@@ -1,9 +1,9 @@
-// Package orchestrator implements the core workflow DAG engine and a
-// bounded task scheduler. It parses workflow definitions, resolves task
-// dependencies, and dispatches work to worker goroutines with proper
-// context propagation and backpressure control.
+// Package orchestrator implements workflow DAG construction and bounded task
+// scheduling. It resolves dependencies, dispatches ready tasks under local and
+// shared concurrency limits, and delegates task execution through callbacks.
 //
 // Key components:
-//   - DAG: Directed acyclic graph of task dependencies (dag.go)
-//   - Scheduler: Bounded goroutine pool with fan-out/fan-in (scheduler.go)
+//   - DAG: mutable dependency state for one workflow run (dag.go)
+//   - Scheduler: reusable scheduling policy and execution protocol (scheduler.go)
+//   - TaskSlotLimiter: fair cross-workflow process capacity (slots.go)
 package orchestrator

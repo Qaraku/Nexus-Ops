@@ -5,23 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"sync"
 	"time"
 
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// ExecutorFunc 是调度器执行任务所使用的函数签名。
+// ExecutorFunc executes one task and may stream execution events while it runs.
 type ExecutorFunc func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult
 
-// BeforeExecuteFunc 在任务交给执行器前运行。它用于完成 PREPARED attempt 与
-// 任务 RUNNING 状态的原子持久化；返回错误时不得启动进程。
+// BeforeExecuteFunc runs after capacity is reserved but before task-specific
+// launch preparation begins. Returning an error prevents executor launch.
 type BeforeExecuteFunc func(ctx context.Context, task TaskDef) error
 
-// BeforeLaunchFunc 是 exec.Start 前的最后一条持久化门槛。
+// BeforeLaunchFunc is the final gate before ExecutorFunc may produce external
+// side effects. It may attach runtime-only fields to the task passed onward.
 type BeforeLaunchFunc func(ctx context.Context, task *TaskDef) error
 
-// TaskResultAction 是 Engine 持久化一次结果后对 DAG 的决定。
+// TaskResultAction tells Scheduler whether a completed task unlocks the DAG,
+// pauses the run for retry, or terminates the run as a failure.
 type TaskResultAction int
 
 const (
@@ -30,43 +31,66 @@ const (
 	TaskResultFailure
 )
 
-// AfterExecuteFunc 必须先持久化 attempt 终态和任务汇总状态，再允许 Scheduler
-// 推进依赖。RETRY_WAIT 不解锁下游、不修改旧 attempt。
+// AfterExecuteFunc classifies a task result before Scheduler mutates DAG state.
+// Returning TaskResultSuccess permits dependency progress; RetryWait pauses new
+// dispatch; any error terminates the run.
 type AfterExecuteFunc func(ctx context.Context, task TaskDef, result types.TaskResult) (TaskResultAction, error)
 
-// ErrRetryWaiting 表示该轮 DAG 已安全暂停等待持久化重试计划，不是工作流失败。
+// ErrRetryWaiting reports that this DAG run paused with durable retry work pending.
 var ErrRetryWaiting = errors.New("orchestrator: task retry waiting")
 
-// Scheduler 使用有界 goroutine 池管理任务并发执行。
+// Scheduler is reusable scheduling configuration. Each Run creates isolated
+// run state for one mutable DAG execution.
 type Scheduler struct {
+	// Concurrency and shared capacity.
 	maxConcurrent int
 	workflowID    string
 	globalSlots   *TaskSlotLimiter
-	workflowTO    time.Duration
-	taskTO        time.Duration
+
+	// Time budgets.
+	workflowTO time.Duration
+	taskTO     time.Duration
+
+	// Execution protocol.
 	execFn        ExecutorFunc
 	beforeExecute BeforeExecuteFunc
 	beforeLaunch  BeforeLaunchFunc
 	afterExecute  AfterExecuteFunc
-	logger        *slog.Logger
+
+	logger *slog.Logger
 }
 
+// NewScheduler creates reusable scheduling configuration. maxConcurrent bounds
+// task goroutines launched by each Run, while globalSlots may impose a tighter
+// cross-workflow limit later.
 func NewScheduler(maxConcurrent int, workflowTimeout, taskTimeout time.Duration, execFn ExecutorFunc, logger *slog.Logger) *Scheduler {
-	return &Scheduler{maxConcurrent: maxConcurrent, workflowTO: workflowTimeout, taskTO: taskTimeout, execFn: execFn, logger: logger}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Scheduler{
+		maxConcurrent: maxConcurrent,
+		workflowTO:    workflowTimeout,
+		taskTO:        taskTimeout,
+		execFn:        execFn,
+		logger:        logger,
+	}
 }
 
+// WithBeforeExecute returns a shallow Scheduler clone with the supplied gate.
 func (s *Scheduler) WithBeforeExecute(fn BeforeExecuteFunc) *Scheduler {
 	clone := *s
 	clone.beforeExecute = fn
 	return &clone
 }
 
+// WithBeforeLaunch returns a shallow Scheduler clone with the supplied launch gate.
 func (s *Scheduler) WithBeforeLaunch(fn BeforeLaunchFunc) *Scheduler {
 	clone := *s
 	clone.beforeLaunch = fn
 	return &clone
 }
 
+// WithAfterExecute returns a shallow Scheduler clone with the supplied result hook.
 func (s *Scheduler) WithAfterExecute(fn AfterExecuteFunc) *Scheduler {
 	clone := *s
 	clone.afterExecute = fn
@@ -83,15 +107,15 @@ func (s *Scheduler) WithWorkflowID(workflowID string) *Scheduler {
 }
 
 // WithGlobalTaskSlots applies a shared cross-workflow task limit. The local
-// Scheduler maxConcurrent continues to be the per-workflow cap.
+// maxConcurrent value remains the per-workflow bound.
 func (s *Scheduler) WithGlobalTaskSlots(slots *TaskSlotLimiter) *Scheduler {
 	clone := *s
 	clone.globalSlots = slots
 	return &clone
 }
 
-// WithWorkflowDeadline converts an absolute persisted deadline to a per-run
-// timeout so recovery and delayed retry never reset the workflow budget.
+// WithWorkflowDeadline converts an absolute persisted deadline into the
+// remaining budget for this run, so recovery cannot reset workflow timeout.
 func (s *Scheduler) WithWorkflowDeadline(deadline time.Time, now func() time.Time) *Scheduler {
 	clone := *s
 	if !deadline.IsZero() {
@@ -103,156 +127,37 @@ func (s *Scheduler) WithWorkflowDeadline(deadline time.Time, now func() time.Tim
 	return &clone
 }
 
-// Run 执行 DAG。失败保持既有“取消整个工作流”语义；可重试失败则等待 Engine
-// 在将 attempt 终态与 RETRY_WAIT 原子写入后，安全暂停本次 DAG。
+// Run consumes a mutable DAG until every task succeeds, a task fails, the
+// context expires, or AfterExecute requests WAITING_RETRY. Successful tasks are
+// removed from the DAG and may unlock downstream tasks.
 func (s *Scheduler) Run(ctx context.Context, dag *DAG, events chan<- types.ExecutionEvent) ([]types.TaskResult, error) {
+	if s == nil {
+		return nil, errors.New("orchestrator: scheduler is nil")
+	}
+	if dag == nil {
+		return nil, errors.New("orchestrator: DAG is nil")
+	}
 	if s.maxConcurrent <= 0 {
 		return nil, errors.New("orchestrator: max concurrent must be positive")
 	}
 	if s.workflowTO <= 0 {
 		return nil, fmt.Errorf("workflow timed out: %w", context.DeadlineExceeded)
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.workflowTO)
+	if s.execFn == nil {
+		return nil, errors.New("orchestrator: executor function is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	configured := s
+	if s.logger == nil {
+		clone := *s
+		clone.logger = slog.Default()
+		configured = &clone
+	}
+
+	runCtx, cancel := context.WithTimeout(ctx, configured.workflowTO)
 	defer cancel()
-
-	type scheduledResult struct {
-		result types.TaskResult
-		action TaskResultAction
-		err    error
-	}
-	sem := make(chan struct{}, s.maxConcurrent)
-	resultChan := make(chan scheduledResult, len(dag.Nodes))
-	var results []types.TaskResult
-	var wg sync.WaitGroup
-	inFlight := 0
-	waitingRetry := false
-
-	finish := func(task TaskDef, result types.TaskResult) scheduledResult {
-		action := TaskResultFailure
-		if s.afterExecute != nil {
-			var err error
-			action, err = s.afterExecute(ctx, task, result)
-			if err != nil {
-				return scheduledResult{result: result, action: TaskResultFailure, err: err}
-			}
-		} else if result.Success {
-			action = TaskResultSuccess
-		}
-		return scheduledResult{result: result, action: action}
-	}
-
-	dispatch := func(taskIDs []string) {
-		if waitingRetry {
-			return
-		}
-		for _, id := range taskIDs {
-			node, ok := dag.Nodes[id]
-			if !ok {
-				continue
-			}
-			task := node.Task
-			inFlight++
-			wg.Add(1)
-			go func(t TaskDef) {
-				defer wg.Done()
-				select {
-				case sem <- struct{}{}:
-					defer func() { <-sem }()
-				case <-ctx.Done():
-					resultChan <- finish(t, failedBeforeExecution(t.ID, ctx.Err()))
-					return
-				}
-				if s.globalSlots != nil {
-					if err := s.globalSlots.Acquire(ctx, s.workflowID); err != nil {
-						resultChan <- finish(t, failedBeforeExecution(t.ID, err))
-						return
-					}
-					defer func() {
-						s.globalSlots.Release()
-					}()
-				}
-				if s.beforeExecute != nil {
-					if err := s.beforeExecute(ctx, t); err != nil {
-						resultChan <- finish(t, types.TaskResult{ExecutorID: t.ID, TaskID: t.ID, Error: fmt.Sprintf("task start gate: %v", err), FailureKind: types.TaskFailureStatePersistence})
-						return
-					}
-				}
-				if err := ctx.Err(); err != nil {
-					resultChan <- finish(t, failedBeforeExecution(t.ID, err))
-					return
-				}
-				effectiveTO := s.taskTO
-				if t.Timeout != nil {
-					effectiveTO = *t.Timeout
-				}
-				taskCtx, taskCancel := context.WithTimeout(ctx, effectiveTO)
-				defer taskCancel()
-				if s.beforeLaunch != nil {
-					if err := s.beforeLaunch(taskCtx, &t); err != nil {
-						resultChan <- finish(t, types.TaskResult{ExecutorID: t.ID, TaskID: t.ID, Error: fmt.Sprintf("task attempt launch gate: %v", err), FailureKind: types.TaskFailureStatePersistence})
-						return
-					}
-				}
-				if err := taskCtx.Err(); err != nil {
-					resultChan <- finish(t, failedBeforeExecution(t.ID, err))
-					return
-				}
-				s.logger.Info("task dispatched", "task", t.ID, "timeout", effectiveTO)
-				resultChan <- finish(t, s.execFn(taskCtx, t, events))
-			}(task)
-		}
-	}
-
-	dispatch(dag.Ready())
-	for !dag.Done() || inFlight > 0 {
-		if waitingRetry && inFlight == 0 {
-			return results, ErrRetryWaiting
-		}
-		select {
-		case completed := <-resultChan:
-			res := completed.result
-			results = append(results, res)
-			inFlight--
-			s.logger.Info("task completed", "task", res.TaskID, "success", res.Success, "duration", res.Duration)
-			if completed.err != nil {
-				cancel()
-				wg.Wait()
-				return results, fmt.Errorf("persist task %q result: %w", res.TaskID, completed.err)
-			}
-			if completed.action == TaskResultRetryWait {
-				waitingRetry = true
-				continue
-			}
-			if completed.action != TaskResultSuccess {
-				cancel()
-				wg.Wait()
-				for len(resultChan) > 0 {
-					results = append(results, (<-resultChan).result)
-				}
-				return results, fmt.Errorf("task %q failed: %s", res.TaskID, res.Error)
-			}
-			unblocked, err := dag.MarkDone(res.TaskID)
-			if err != nil {
-				cancel()
-				return results, err
-			}
-			dispatch(unblocked)
-		case <-ctx.Done():
-			wg.Wait()
-			for len(resultChan) > 0 {
-				results = append(results, (<-resultChan).result)
-			}
-			return results, fmt.Errorf("workflow timed out: %w", ctx.Err())
-		}
-	}
-	wg.Wait()
-	return results, nil
-}
-
-func failedBeforeExecution(taskID string, err error) types.TaskResult {
-	kind := types.TaskFailureCancelled
-	if errors.Is(err, context.DeadlineExceeded) {
-		kind = types.TaskFailureTimeout
-	}
-	return types.TaskResult{ExecutorID: taskID, TaskID: taskID, Error: err.Error(), FailureKind: kind}
+	return newSchedulerRun(configured, runCtx, cancel, dag, events).run()
 }
