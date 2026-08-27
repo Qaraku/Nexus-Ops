@@ -9,43 +9,41 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// TaskDef 是工作流中单个任务的用户侧定义。
-// 它由 gRPC 提交的工作流 YAML 解析得到。
+// TaskDef is one user-defined workflow task parsed from the submitted definition.
 type TaskDef struct {
 	ID        string             `yaml:"id"`
-	Script    string             `yaml:"script"`               // 要执行的 shell 命令
-	Timeout   *time.Duration     `yaml:"timeout,omitempty"`    // 可选的任务级超时覆盖
-	DependsOn []string           `yaml:"depends_on,omitempty"` // 必须先完成的上游任务 ID
-	Retry     *types.RetryPolicy `yaml:"retry,omitempty"`      // 未配置时绝不自动重试
-	Executor  types.TaskExecutor `yaml:"executor,omitempty"`   // 留空时由 Engine 默认执行器解析并冻结
-	Image     string             `yaml:"image,omitempty"`      // Docker executor 的任务级镜像覆盖
+	Script    string             `yaml:"script"`               // Shell command to execute.
+	Timeout   *time.Duration     `yaml:"timeout,omitempty"`    // Optional task-level timeout override.
+	DependsOn []string           `yaml:"depends_on,omitempty"` // Upstream task IDs that must finish first.
+	Retry     *types.RetryPolicy `yaml:"retry,omitempty"`      // Automatic retry is disabled when omitted.
+	Executor  types.TaskExecutor `yaml:"executor,omitempty"`   // Resolved and frozen before persistence when omitted.
+	Image     string             `yaml:"image,omitempty"`      // Optional Docker image override.
 	// Runtime fields are injected by Engine after the attempt start gate. They
 	// never come from YAML and let scripts implement their own idempotency key.
 	WorkflowID string `yaml:"-"`
 	AttemptID  string `yaml:"-"`
 }
 
-// WorkflowDef 是用户侧的工作流顶层定义。
+// WorkflowDef is the top-level user workflow definition.
 type WorkflowDef struct {
 	Name  string    `yaml:"name"`
 	Tasks []TaskDef `yaml:"tasks"`
 }
 
-// DAGNode 将任务定义与图遍历元数据封装在一起。
+// DAGNode combines a task definition with mutable dependency metadata.
 type DAGNode struct {
 	Task     TaskDef
-	InDegree int      // 尚未解析完成的上游依赖数量
-	Children []string // 当前任务完成后可解锁的下游任务 ID
+	InDegree int      // Number of unfinished upstream dependencies.
+	Children []string // Downstream task IDs that may unlock after completion.
 }
 
-// DAG 表示工作流任务的有向无环图。
-// 它维护依赖关系，并提供判断哪些任务可执行的方法。
+// DAG is mutable dependency state for one workflow run. MarkDone removes
+// completed nodes, so a DAG instance is consumed as scheduling progresses.
 type DAG struct {
 	Nodes map[string]*DAGNode
 }
 
-// ParseWorkflow 反序列化工作流 YAML 并构建对应 DAG。
-// 该过程会校验依赖引用是否有效，以及图中是否存在环。
+// ParseWorkflow decodes workflow YAML, validates it, and builds a DAG.
 func ParseWorkflow(yamlData []byte) (*DAG, error) {
 	var def WorkflowDef
 	if err := yaml.Unmarshal(yamlData, &def); err != nil {
@@ -54,8 +52,8 @@ func ParseWorkflow(yamlData []byte) (*DAG, error) {
 	return BuildDAG(def)
 }
 
-// BuildDAG 基于已解析的工作流定义构建并校验 DAG。
-// 恢复流程使用持久化的规范化定义调用该函数，不依赖原进程中的 DAG 对象。
+// BuildDAG validates a parsed workflow definition and constructs fresh mutable
+// DAG state. Recovery can rebuild it from the persisted normalized definition.
 func BuildDAG(def WorkflowDef) (*DAG, error) {
 	if len(def.Tasks) == 0 {
 		return nil, fmt.Errorf("orchestrator: workflow has no tasks")
@@ -63,7 +61,7 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 
 	dag := &DAG{Nodes: make(map[string]*DAGNode, len(def.Tasks))}
 
-	// 第一遍：注册所有任务节点。
+	// First pass: register every task node.
 	for _, t := range def.Tasks {
 		if t.ID == "" {
 			return nil, fmt.Errorf("orchestrator: task missing id")
@@ -83,7 +81,7 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 		dag.Nodes[t.ID] = &DAGNode{Task: t}
 	}
 
-	// 第二遍：连接依赖边并计算入度。
+	// Second pass: connect dependency edges and compute indegrees.
 	for _, t := range def.Tasks {
 		for _, dep := range t.DependsOn {
 			parent, ok := dag.Nodes[dep]
@@ -95,7 +93,7 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 		}
 	}
 
-	// 使用 Kahn 拓扑排序做环检测。
+	// Validate acyclicity with Kahn's algorithm.
 	if err := dag.detectCycle(); err != nil {
 		return nil, err
 	}
@@ -109,8 +107,8 @@ const (
 	maxRetryFactor   = 10
 )
 
-// validateRetryPolicy 只接受任务作者明确授权且可解释的失败类别。取消、崩溃
-// 丢失和持久化失败都意味着结果或副作用不确定，因而永远不能配置为自动重试。
+// validateRetryPolicy accepts only explicitly configured failure categories
+// whose execution outcome is safe enough to retry automatically.
 func validateRetryPolicy(taskID string, policy *types.RetryPolicy) error {
 	if policy == nil {
 		return nil
@@ -167,8 +165,7 @@ func validateRetryPolicy(taskID string, policy *types.RetryPolicy) error {
 	return nil
 }
 
-// Ready 返回所有依赖已满足（入度为 0）的任务 ID。
-// 这些任务可以安全下发执行。
+// Ready returns task IDs whose upstream dependencies are all complete.
 func (d *DAG) Ready() []string {
 	var ready []string
 	for id, node := range d.Nodes {
@@ -179,8 +176,8 @@ func (d *DAG) Ready() []string {
 	return ready
 }
 
-// MarkDone 将任务标记为完成，并递减其下游任务的入度。
-// 返回因此被解锁、变为可执行的任务 ID 列表。
+// MarkDone removes one completed task, decrements child indegrees, and returns
+// the downstream tasks that became ready.
 func (d *DAG) MarkDone(taskID string) ([]string, error) {
 	node, ok := d.Nodes[taskID]
 	if !ok {
@@ -196,20 +193,19 @@ func (d *DAG) MarkDone(taskID string) ([]string, error) {
 		}
 	}
 
-	// 从图中移除已完成节点。
+	// Completed nodes are removed from this run's mutable DAG state.
 	delete(d.Nodes, taskID)
 	return unblocked, nil
 }
 
-// Done 在 DAG 中所有任务都完成时返回 true。
+// Done reports whether every task node has been consumed.
 func (d *DAG) Done() bool {
 	return len(d.Nodes) == 0
 }
 
-// detectCycle 使用 Kahn 算法验证图是否无环。
-// 若无法生成完整拓扑序，则说明图中存在环。
+// detectCycle verifies acyclicity with Kahn's topological-sort algorithm.
 func (d *DAG) detectCycle() error {
-	// 在入度副本上计算，避免污染真实图结构。
+	// Work on an indegree copy so validation does not mutate runtime state.
 	inDeg := make(map[string]int, len(d.Nodes))
 	for id, n := range d.Nodes {
 		inDeg[id] = n.InDegree
