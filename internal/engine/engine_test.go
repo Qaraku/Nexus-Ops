@@ -1092,6 +1092,9 @@ func seedRecoverableWorkflow(t *testing.T, eng *Engine, workflowID string, workf
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
+	if err := eng.execution.resolve(dag); err != nil {
+		t.Fatalf("execution.resolve() error: %v", err)
+	}
 	if err := eng.persistInitialWorkflow(context.Background(), workflowID, workflow, dag, time.Now().UTC()); err != nil {
 		t.Fatalf("persistInitialWorkflow() error: %v", err)
 	}

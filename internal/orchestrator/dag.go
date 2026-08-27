@@ -77,12 +77,6 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 		if err := validateRetryPolicy(t.ID, t.Retry); err != nil {
 			return nil, err
 		}
-		if t.Executor != "" && t.Executor != types.TaskExecutorLocal && t.Executor != types.TaskExecutorDocker {
-			return nil, fmt.Errorf("orchestrator: task %q has invalid executor %q", t.ID, t.Executor)
-		}
-		if t.Executor == types.TaskExecutorLocal && strings.TrimSpace(t.Image) != "" {
-			return nil, fmt.Errorf("orchestrator: task %q image requires executor docker", t.ID)
-		}
 		if _, dup := dag.Nodes[t.ID]; dup {
 			return nil, fmt.Errorf("orchestrator: duplicate task id %q", t.ID)
 		}

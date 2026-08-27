@@ -159,6 +159,12 @@ func NewWithStore(cfg config.OrchestratorConfig, logger *slog.Logger, stateStore
 			option(e)
 		}
 	}
+	if err := e.execution.registerBuiltinExecutors(); err != nil {
+		startupErr := fmt.Errorf("engine: register executors: %w", err)
+		e.lifecycle.markStartupFailed(startupErr)
+		logger.Error("engine executor registration failed", "error", err)
+		return e
+	}
 
 	// Recovery completes synchronously before submissions are accepted. Keep the
 	// constructor signature stable and surface recovery failure through startupErr.

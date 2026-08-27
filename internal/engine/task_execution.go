@@ -19,62 +19,48 @@ const defaultMaxLogBytesPerAttempt = 4 << 20
 // Submitted definitions are resolved before persistence, so later config
 // changes cannot silently alter unfinished workflows during recovery.
 type taskExecution struct {
-	cfg    config.ExecutionConfig
-	logger *slog.Logger
+	cfg      config.ExecutionConfig
+	logger   *slog.Logger
+	registry *executor.Registry
 }
 
 func newTaskExecution(logger *slog.Logger) taskExecution {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return taskExecution{logger: logger}
+	return taskExecution{logger: logger, registry: executor.NewRegistry()}
 }
 
 func (x *taskExecution) configure(cfg config.ExecutionConfig) {
 	x.cfg = cfg
 }
 
-// resolve freezes the effective executor/image into the parsed DAG before the
-// workflow definition is persisted.
-func (x *taskExecution) resolve(dag *orchestrator.DAG) error {
-	if dag == nil {
-		return errors.New("engine: workflow DAG is required")
+// registerBuiltinExecutors is the composition point for the execution backends
+// shipped with Nexus-Ops. Runtime dispatch later depends only on Registry.
+func (x *taskExecution) registerBuiltinExecutors() error {
+	if x.registry == nil {
+		x.registry = executor.NewRegistry()
 	}
-	defaultExecutor := x.cfg.DefaultExecutor
-	if defaultExecutor == "" {
-		defaultExecutor = types.TaskExecutorLocal
-	}
-	if defaultExecutor != types.TaskExecutorLocal && defaultExecutor != types.TaskExecutorDocker {
-		return fmt.Errorf("engine: unsupported default executor %q", defaultExecutor)
-	}
-	for _, node := range dag.Nodes {
-		task := &node.Task
-		if task.Executor == "" {
-			task.Executor = defaultExecutor
+	if err := x.registry.Register(types.TaskExecutorLocal, func(task *orchestrator.TaskDef) error {
+		if task.Image != "" {
+			return fmt.Errorf("image is not supported by local executor")
 		}
-		switch task.Executor {
-		case types.TaskExecutorLocal:
-			if task.Image != "" {
-				return fmt.Errorf("engine: task %q image requires Docker executor", task.ID)
-			}
-		case types.TaskExecutorDocker:
-			if task.Image == "" {
-				task.Image = x.cfg.Docker.DefaultImage
-			}
-			if !executor.ValidateDockerImage(task.Image) {
-				return fmt.Errorf("engine: task %q requires a valid Docker image", task.ID)
-			}
-		default:
-			return fmt.Errorf("engine: task %q has unsupported executor %q", task.ID, task.Executor)
-		}
+		return nil
+	}, func(taskID string) executor.Executor {
+		return executor.NewWithOptions(taskID, x.logger, executor.Options{MaxCapturedOutputBytes: x.maxCapturedOutputBytes()})
+	}); err != nil {
+		return err
 	}
-	return nil
-}
-
-func (x *taskExecution) execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
-	switch task.Executor {
-	case types.TaskExecutorDocker:
-		exec := executor.NewDocker(task.ID, executor.DockerConfig{
+	if err := x.registry.Register(types.TaskExecutorDocker, func(task *orchestrator.TaskDef) error {
+		if task.Image == "" {
+			task.Image = x.cfg.Docker.DefaultImage
+		}
+		if !executor.ValidateDockerImage(task.Image) {
+			return fmt.Errorf("valid Docker image is required")
+		}
+		return nil
+	}, func(taskID string) executor.Executor {
+		return executor.NewDocker(taskID, executor.DockerConfig{
 			Binary:                 dockerBinary(x.cfg.Docker.Binary),
 			DefaultImage:           x.cfg.Docker.DefaultImage,
 			Network:                dockerNetwork(x.cfg.Docker.Network),
@@ -88,13 +74,45 @@ func (x *taskExecution) execute(ctx context.Context, task orchestrator.TaskDef, 
 			TmpfsSize:              x.cfg.Docker.TmpfsSize,
 			MaxCapturedOutputBytes: x.maxCapturedOutputBytes(),
 		}, x.logger)
-		return exec.Execute(ctx, task, events)
-	case types.TaskExecutorLocal:
-		fallthrough
-	default:
-		exec := executor.NewWithOptions(task.ID, x.logger, executor.Options{MaxCapturedOutputBytes: x.maxCapturedOutputBytes()})
-		return exec.Execute(ctx, task, events)
+	}); err != nil {
+		return err
 	}
+	return nil
+}
+
+// resolve freezes the effective executor/image into the parsed DAG before the
+// workflow definition is persisted.
+func (x *taskExecution) resolve(dag *orchestrator.DAG) error {
+	if dag == nil {
+		return errors.New("engine: workflow DAG is required")
+	}
+	defaultExecutor := x.cfg.DefaultExecutor
+	if defaultExecutor == "" {
+		defaultExecutor = types.TaskExecutorLocal
+	}
+	for _, node := range dag.Nodes {
+		task := &node.Task
+		if task.Executor == "" {
+			task.Executor = defaultExecutor
+		}
+		if err := x.registry.Resolve(task.Executor, task); err != nil {
+			return fmt.Errorf("engine: task %q executor %q: %w", task.ID, task.Executor, err)
+		}
+	}
+	return nil
+}
+
+func (x *taskExecution) execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+	exec, err := x.registry.Create(task.Executor, task.ID)
+	if err != nil {
+		return types.TaskResult{
+			ExecutorID:  task.ID,
+			TaskID:      task.ID,
+			Error:       err.Error(),
+			FailureKind: types.TaskFailureStart,
+		}
+	}
+	return exec.Execute(ctx, task, events)
 }
 
 func (x *taskExecution) maxCapturedOutputBytes() int {
