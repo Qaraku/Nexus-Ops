@@ -61,7 +61,7 @@ func TestEngine_SubmitAndComplete(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetStatus() error: %v", err)
 		}
-		if snap.Status == types.WorkflowCompleted {
+		if snap.Status == types.WorkflowSucceeded {
 			if len(snap.Results) != 2 {
 				t.Fatalf("expected 2 results, got %d", len(snap.Results))
 			}
@@ -214,7 +214,7 @@ func TestEngine_DockerExecutorFreezesResolvedImageInDefinition(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
 	definition, err := eng.GetWorkflowDefinition(context.Background(), id)
 	if err != nil {
 		t.Fatalf("GetWorkflowDefinition() error: %v", err)
@@ -291,8 +291,8 @@ func TestEngine_ConcurrentSubmitRetriesInitialTransaction(t *testing.T) {
 	}
 
 	for _, id := range ids {
-		snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
-		if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Status != types.TaskFinished {
+		snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
+		if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Status != types.TaskSucceeded {
 			t.Fatalf("workflow %s has incomplete initial task state: %+v", id, snapshot.Tasks)
 		}
 	}
@@ -350,7 +350,7 @@ func TestEngine_TaskStartGateFailureDoesNotExecuteScript(t *testing.T) {
 	}
 
 	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
-	if len(snapshot.Tasks) != 2 || snapshot.Tasks[0].Status != types.TaskIdle || snapshot.Tasks[1].Status != types.TaskErrored {
+	if len(snapshot.Tasks) != 2 || snapshot.Tasks[0].Status != types.TaskPending || snapshot.Tasks[1].Status != types.TaskFailed {
 		t.Fatalf("task start gate failure was not persisted: %+v", snapshot.Tasks)
 	}
 	assertFileAbsent(t, marker)
@@ -517,7 +517,7 @@ func TestEngine_BoundsAttemptLogsAndCapturedOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
 
 	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
 	if err != nil || len(attempts) != 1 {
@@ -722,7 +722,7 @@ func TestEngine_RecoveryStartsWorkflowWithNoAttempts(t *testing.T) {
 
 	eng2 := NewWithStore(testCfg, discardedLogger(), store)
 	defer shutdownEngineForTest(t, eng2)
-	waitForWorkflowStatus(t, eng2, id, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng2, id, types.WorkflowSucceeded)
 	if got := countFileLines(t, marker); got != 1 {
 		t.Fatalf("safe recovery executions = %d, want 1", got)
 	}
@@ -762,7 +762,7 @@ func TestEngine_RecoveryContinuesOnlyDownstreamOfPersistedSuccess(t *testing.T) 
 
 	eng2 := NewWithStore(testCfg, discardedLogger(), store)
 	defer shutdownEngineForTest(t, eng2)
-	waitForWorkflowStatus(t, eng2, id, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng2, id, types.WorkflowSucceeded)
 	if got := countFileLines(t, firstMarker); got != 1 {
 		t.Fatalf("persisted successful task reran %d times", got)
 	}
@@ -784,7 +784,7 @@ func TestEngine_RecoveryDoesNotRerunSucceededOrCancelledAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	waitForWorkflowStatus(t, eng1, completedID, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng1, completedID, types.WorkflowSucceeded)
 	if got := countFileLines(t, completedMarker); got != 1 {
 		t.Fatalf("completed task executions = %d, want 1", got)
 	}
@@ -828,9 +828,9 @@ func TestEngine_ExplicitRetryCreatesIndependentAttempts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
-	if snapshot.Tasks[0].Status != types.TaskFinished {
-		t.Fatalf("task status = %s, want FINISHED", snapshot.Tasks[0].Status)
+	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
+	if snapshot.Tasks[0].Status != types.TaskSucceeded {
+		t.Fatalf("task status = %s, want SUCCEEDED", snapshot.Tasks[0].Status)
 	}
 	if got := countFileLines(t, marker); got != 2 {
 		t.Fatalf("real script executions = %d, want 2", got)
@@ -895,7 +895,7 @@ func TestEngine_ExplicitStartFailureRetriesWithoutFirstScriptSideEffect(t *testi
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
 	if got := countFileLines(t, marker); got != 1 {
 		t.Fatalf("first failed start ran a script or retry ran too often: executions=%d", got)
 	}
@@ -919,7 +919,7 @@ func TestEngine_ExplicitTimeoutRetryCreatesSecondAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
 	if got := countFileLines(t, marker); got != 2 {
 		t.Fatalf("timeout retry executions = %d, want 2", got)
 	}
@@ -940,7 +940,7 @@ func TestEngine_CancelRetryWaitPreventsSecondExecution(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	waitForTaskStatus(t, eng, id, types.TaskRetryWait)
+	waitForTaskStatus(t, eng, id, types.TaskWaitingRetry)
 	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
 		t.Fatalf("CancelWorkflow() error: %v", err)
 	}
@@ -962,12 +962,12 @@ func TestEngine_ShutdownPreservesRetryWaitForRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	waitForTaskStatus(t, eng1, id, types.TaskRetryWait)
+	waitForTaskStatus(t, eng1, id, types.TaskWaitingRetry)
 	shutdownEngineForTest(t, eng1)
 
 	eng2 := NewWithStore(testCfg, discardedLogger(), store)
 	defer shutdownEngineForTest(t, eng2)
-	waitForWorkflowStatus(t, eng2, id, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng2, id, types.WorkflowSucceeded)
 	if got := countFileLines(t, marker); got != 2 {
 		t.Fatalf("recovered retry executions = %d, want 2", got)
 	}
@@ -988,12 +988,12 @@ func TestEngine_DuplicateRetryWakeupsCreateOneNextAttempt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
-	waitForTaskStatus(t, eng, id, types.TaskRetryWait)
+	waitForTaskStatus(t, eng, id, types.TaskWaitingRetry)
 	// These are duplicate early wakeups. The durable due-time check must not
 	// create an attempt before the timer, and the later timer must create only one.
 	eng.launchRetryWorkflow(id, "task")
 	eng.launchRetryWorkflow(id, "task")
-	waitForWorkflowStatus(t, eng, id, types.WorkflowCompleted)
+	waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
 	if got := countFileLines(t, marker); got != 2 {
 		t.Fatalf("duplicate wakeups executed script %d times, want 2", got)
 	}
@@ -1043,7 +1043,7 @@ func TestEngine_DeadlineTooCloseDoesNotScheduleRetry(t *testing.T) {
 		t.Fatalf("deadline exhausted task executed %d times, want 1", got)
 	}
 	snapshot, err := eng.GetWorkflowSnapshot(context.Background(), id)
-	if err != nil || snapshot.Tasks[0].Status != types.TaskErrored || snapshot.Tasks[0].NextRunAt != nil {
+	if err != nil || snapshot.Tasks[0].Status != types.TaskFailed || snapshot.Tasks[0].NextRunAt != nil {
 		t.Fatalf("deadline final task snapshot = %+v, %v", snapshot.Tasks, err)
 	}
 }
@@ -1077,7 +1077,7 @@ tasks:
 		t.Fatal(err)
 	}
 	for _, task := range snapshot.Tasks {
-		if task.TaskID == "retrying" && (task.Status != types.TaskErrored || task.NextRunAt != nil) {
+		if task.TaskID == "retrying" && (task.Status != types.TaskFailed || task.NextRunAt != nil) {
 			t.Fatalf("retry task after workflow failure = %+v", task)
 		}
 	}
@@ -1153,9 +1153,9 @@ func (s *faultStore) TransitionWorkflowStatus(ctx context.Context, transition re
 	if s.failRunningTransition && transition.ToStatus == types.WorkflowRunning {
 		return repository.Workflow{}, errors.New("injected workflow RUNNING persistence failure")
 	}
-	if s.failCompletedTransition && transition.ToStatus == types.WorkflowCompleted {
+	if s.failCompletedTransition && transition.ToStatus == types.WorkflowSucceeded {
 		s.failCompletedTransition = false
-		return repository.Workflow{}, errors.New("injected workflow COMPLETED persistence failure")
+		return repository.Workflow{}, errors.New("injected workflow SUCCEEDED persistence failure")
 	}
 	return s.Store.TransitionWorkflowStatus(ctx, transition)
 }

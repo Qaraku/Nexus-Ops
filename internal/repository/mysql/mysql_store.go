@@ -222,7 +222,7 @@ SELECT
 	version, created_at, started_at, finished_at,
 	recovered_at, recovery_reason, updated_at
 FROM workflow_task_attempts
-WHERE workflow_id = ? AND status IN ('PREPARED', 'RUNNING')
+WHERE workflow_id = ? AND status IN ('LAUNCH_PENDING', 'RUNNING')
 ORDER BY task_id ASC, attempt_number ASC`
 
 	queryTransitionTaskAttempt = `
@@ -855,7 +855,7 @@ func (s *Store) upsertTask(ctx context.Context, exec sqlExecutor, task repositor
 		return errors.New("mysql store: empty task id")
 	}
 	if task.Status == "" {
-		task.Status = types.TaskIdle
+		task.Status = types.TaskPending
 	}
 	if task.Version == 0 {
 		task.Version = 1
@@ -960,10 +960,10 @@ func (s *Store) createTaskAttempt(ctx context.Context, exec sqlExecutor, attempt
 		return errors.New("mysql store: task attempt number is required")
 	}
 	if attempt.Status == "" {
-		attempt.Status = types.TaskAttemptPrepared
+		attempt.Status = types.TaskAttemptLaunchPending
 	}
-	if attempt.Status != types.TaskAttemptPrepared {
-		return errors.New("mysql store: new task attempt must be PREPARED")
+	if attempt.Status != types.TaskAttemptLaunchPending {
+		return errors.New("mysql store: new task attempt must be LAUNCH_PENDING")
 	}
 	if attempt.Version == 0 {
 		attempt.Version = 1

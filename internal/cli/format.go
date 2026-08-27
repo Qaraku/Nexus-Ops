@@ -126,8 +126,8 @@ func (f *Formatter) Info(key, value string) {
 // StatusBadge 返回状态徽章文本（按状态着色）。
 func (f *Formatter) StatusBadge(status string) string {
 	switch strings.ToUpper(status) {
-	case "COMPLETED":
-		return f.c(Green+Bold, "● COMPLETED")
+	case "SUCCEEDED":
+		return f.c(Green+Bold, "● SUCCEEDED")
 	case "RUNNING":
 		return f.c(Yellow+Bold, "◉ RUNNING")
 	case "PENDING":

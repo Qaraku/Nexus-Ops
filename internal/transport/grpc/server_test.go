@@ -140,7 +140,7 @@ func TestGRPC_GetWorkflowStatus(t *testing.T) {
 		t.Errorf("ID mismatch: %q != %q", statusResp.GetWorkflowId(), resp.GetWorkflowId())
 	}
 	// 理想情况下此时应已完成；若调度延迟仍可能处于 RUNNING。
-	if statusResp.GetStatus() != "COMPLETED" {
+	if statusResp.GetStatus() != "SUCCEEDED" {
 		t.Logf("status = %q (may still be running)", statusResp.GetStatus())
 	}
 }
@@ -168,12 +168,12 @@ func TestGRPC_AttemptAndAttemptLogQueries(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		statusResp, err = client.GetWorkflowStatus(context.Background(), &pb.GetWorkflowStatusRequest{WorkflowId: resp.GetWorkflowId()})
-		if err == nil && statusResp.GetStatus() == "COMPLETED" {
+		if err == nil && statusResp.GetStatus() == "SUCCEEDED" {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if statusResp == nil || statusResp.GetStatus() != "COMPLETED" || len(statusResp.GetTasks()) != 1 {
+	if statusResp == nil || statusResp.GetStatus() != "SUCCEEDED" || len(statusResp.GetTasks()) != 1 {
 		t.Fatalf("workflow status = %+v, %v", statusResp, err)
 	}
 	task := statusResp.GetTasks()[0]

@@ -123,7 +123,7 @@ func TestTransitionWorkflowStatusVersionConflict(t *testing.T) {
 	_, err := store.TransitionWorkflowStatus(context.Background(), repository.WorkflowStatusTransition{
 		WorkflowID:      "wf-1",
 		ExpectedVersion: 3,
-		ToStatus:        types.WorkflowCompleted,
+		ToStatus:        types.WorkflowSucceeded,
 	})
 	if !errors.Is(err, repository.ErrVersionConflict) {
 		t.Fatalf("error = %v, want ErrVersionConflict", err)
@@ -178,7 +178,7 @@ func TestListWorkflowsUseDefaultLimit(t *testing.T) {
 		WillReturnRows(
 			sqlmock.NewRows(workflowColumns()).
 				AddRow("wf-2", "RUNNING", nil, int64(2), now, nil, nil, nil, now, now).
-				AddRow("wf-1", "COMPLETED", nil, int64(3), now.Add(-time.Minute), nil, nil, nil, now, now),
+				AddRow("wf-1", "SUCCEEDED", nil, int64(3), now.Add(-time.Minute), nil, nil, nil, now, now),
 		)
 
 	workflows, err := store.ListWorkflows(context.Background(), 0)
@@ -207,7 +207,7 @@ func TestTransitionTaskAttemptSuccess(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta(querySelectTaskAttemptByID)).
 		WithArgs("att-1").
 		WillReturnRows(sqlmock.NewRows(taskAttemptColumns()).
-			AddRow("att-1", "wf-1", "task-1", 1, "PREPARED", "", nil, nil, nil, nil, "eng-old", "attempt:att-1", 1, now, nil, nil, nil, nil, now))
+			AddRow("att-1", "wf-1", "task-1", 1, "LAUNCH_PENDING", "", nil, nil, nil, nil, "eng-old", "attempt:att-1", 1, now, nil, nil, nil, nil, now))
 
 	mock.ExpectExec(regexp.QuoteMeta(queryTransitionTaskAttempt)).
 		WithArgs("RUNNING", "", "", "", nil, "", now, now, nil, nil, nil, nil, "", now, "att-1", 1).

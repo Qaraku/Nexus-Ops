@@ -194,8 +194,8 @@ for i in $(seq 1 $SAMPLE_COUNT); do
     continue
   fi
   for _ in $(seq 1 50); do
-    STATUS=$(timeout 5 "$CLI" --no-color --server "$GRPC_ADDR" workflow status "$WF_ID" 2>/dev/null | grep -o 'COMPLETED' || echo "")
-    [[ "$STATUS" == "COMPLETED" ]] && break
+    STATUS=$(timeout 5 "$CLI" --no-color --server "$GRPC_ADDR" workflow status "$WF_ID" 2>/dev/null | grep -o 'SUCCEEDED' || echo "")
+    [[ "$STATUS" == "SUCCEEDED" ]] && break
     sleep 0.05
   done
   T1=$(date +%s%N)
@@ -234,8 +234,8 @@ for i in $(seq 1 $SAMPLE_COUNT); do
     DTIMES[$i]=0; continue
   fi
   for _ in $(seq 1 50); do
-    STATUS=$(timeout 5 "$CLI" --no-color --server "$GRPC_ADDR" workflow status "$WF_ID" 2>/dev/null | grep -o 'COMPLETED' || echo "")
-    [[ "$STATUS" == "COMPLETED" ]] && break
+    STATUS=$(timeout 5 "$CLI" --no-color --server "$GRPC_ADDR" workflow status "$WF_ID" 2>/dev/null | grep -o 'SUCCEEDED' || echo "")
+    [[ "$STATUS" == "SUCCEEDED" ]] && break
     sleep 0.05
   done
   T1=$(date +%s%N)

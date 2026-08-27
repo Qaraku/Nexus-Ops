@@ -57,7 +57,7 @@ CREATE TABLE IF NOT EXISTS workflow_task_attempts (
 	recovery_reason MEDIUMTEXT NULL,
 	updated_at DATETIME(3) NOT NULL,
 	active_slot TINYINT GENERATED ALWAYS AS (
-		CASE WHEN status IN ('PREPARED', 'RUNNING') THEN 1 ELSE NULL END
+		CASE WHEN status IN ('LAUNCH_PENDING', 'RUNNING') THEN 1 ELSE NULL END
 	) STORED,
 	PRIMARY KEY (attempt_id),
 	UNIQUE KEY uq_task_attempt_number (workflow_id, task_id, attempt_number),

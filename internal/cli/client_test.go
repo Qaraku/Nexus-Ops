@@ -40,7 +40,7 @@ func (m *mockServer) ListWorkflows(_ context.Context, req *pb.ListWorkflowsReque
 	return &pb.ListWorkflowsResponse{
 		Workflows: []*pb.WorkflowListEntry{
 			{WorkflowId: "wf-list-2", Status: "RUNNING", SubmittedAtUnix: 1713002000},
-			{WorkflowId: "wf-list-1", Status: "COMPLETED", SubmittedAtUnix: 1713001000},
+			{WorkflowId: "wf-list-1", Status: "SUCCEEDED", SubmittedAtUnix: 1713001000},
 		},
 	}, nil
 }
@@ -54,7 +54,7 @@ func (m *mockServer) GetWorkflowStatus(_ context.Context, req *pb.GetWorkflowSta
 		Status:     "RUNNING",
 		Tasks: []*pb.TaskStatusEntry{
 			{TaskId: "task-1", Status: "RUNNING", CurrentStep: "tool"},
-			{TaskId: "task-2", Status: "COMPLETED"},
+			{TaskId: "task-2", Status: "SUCCEEDED"},
 		},
 	}, nil
 }
@@ -164,8 +164,8 @@ func TestListWorkflows(t *testing.T) {
 	if workflows[0].WorkflowID != "wf-list-2" {
 		t.Fatalf("first workflow id = %q, want wf-list-2", workflows[0].WorkflowID)
 	}
-	if workflows[1].Status != "COMPLETED" {
-		t.Fatalf("second workflow status = %q, want COMPLETED", workflows[1].Status)
+	if workflows[1].Status != "SUCCEEDED" {
+		t.Fatalf("second workflow status = %q, want SUCCEEDED", workflows[1].Status)
 	}
 	if workflows[0].SubmittedAt.IsZero() {
 		t.Fatal("submitted_at should be parsed to non-zero time")

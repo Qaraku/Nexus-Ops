@@ -12,7 +12,7 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
-// retryPlan is an in-memory wake-up index for a persisted RETRY_WAIT task.
+// retryPlan is an in-memory wake-up index for a persisted WAITING_RETRY task.
 // The durable task snapshot remains authoritative if timers are lost or fire twice.
 type retryPlan struct {
 	workflowID string
@@ -127,7 +127,7 @@ func (e *Engine) retryRandom() float64 {
 }
 
 // scheduleRetryPlans uses timers only as a wake-up optimization. The task
-// snapshot's RETRY_WAIT + next_run_at remains the durable source of truth.
+// snapshot's WAITING_RETRY + next_run_at remains the durable source of truth.
 func (e *Engine) scheduleRetryPlans(plans []retryPlan) {
 	for _, plan := range plans {
 		if plan.workflowID == "" || plan.taskID == "" || plan.nextRunAt.IsZero() {
@@ -152,7 +152,7 @@ func (e *Engine) scheduleRetryPlans(plans []retryPlan) {
 }
 
 // launchRetryWorkflow re-reads durable state after every wake-up. Duplicate
-// timers and restart recovery can therefore race harmlessly: only RETRY_WAIT
+// timers and restart recovery can therefore race harmlessly: only WAITING_RETRY
 // tasks that are due can pass prepareTaskAttempt's transaction gate.
 func (e *Engine) launchRetryWorkflow(workflowID, taskID string) {
 	if e.lifecycle.stopped() {
@@ -167,7 +167,7 @@ func (e *Engine) launchRetryWorkflow(workflowID, taskID string) {
 		return
 	}
 	task, err := e.getWorkflowTask(context.Background(), workflowID, taskID)
-	if err != nil || task.Status != types.TaskRetryWait || task.NextRunAt == nil {
+	if err != nil || task.Status != types.TaskWaitingRetry || task.NextRunAt == nil {
 		return
 	}
 	if task.NextRunAt.After(e.nowUTC()) {
@@ -190,7 +190,7 @@ func (e *Engine) launchRetryWorkflow(workflowID, taskID string) {
 	}
 	completed := make(map[string]bool)
 	for _, snapshot := range tasks {
-		if snapshot.Status == types.TaskFinished {
+		if snapshot.Status == types.TaskSucceeded {
 			completed[snapshot.TaskID] = true
 		}
 	}
@@ -223,13 +223,13 @@ func (e *Engine) startWorkflowRun(workflowID string, dag *orchestrator.DAG) {
 
 func (e *Engine) failExpiredRetryWait(workflowID, taskID, reason string) error {
 	task, err := e.getWorkflowTask(context.Background(), workflowID, taskID)
-	if err != nil || task.Status != types.TaskRetryWait {
+	if err != nil || task.Status != types.TaskWaitingRetry {
 		return err
 	}
 	now := e.nowUTC()
 	if _, err := e.stateStore.TransitionTaskStatus(context.Background(), repository.TaskStatusTransition{
 		WorkflowID: workflowID, TaskID: taskID, ExpectedVersion: task.Version,
-		ToStatus: types.TaskErrored, CurrentStep: "retry-deadline-elapsed", Error: reason,
+		ToStatus: types.TaskFailed, CurrentStep: "retry-deadline-elapsed", Error: reason,
 		FinishedAt: &now, UpdatedAt: now,
 	}); err != nil {
 		return err
@@ -245,13 +245,13 @@ func (e *Engine) settleRetryWaits(workflowID string, workflowStatus types.Workfl
 	if err != nil {
 		return err
 	}
-	target := types.TaskErrored
+	target := types.TaskFailed
 	if workflowStatus == types.WorkflowCancelled {
 		target = types.TaskCancelled
 	}
 	now := e.nowUTC()
 	for _, task := range tasks {
-		if task.Status != types.TaskRetryWait {
+		if task.Status != types.TaskWaitingRetry {
 			continue
 		}
 		if _, err := e.stateStore.TransitionTaskStatus(context.Background(), repository.TaskStatusTransition{

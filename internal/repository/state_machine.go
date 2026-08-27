@@ -18,8 +18,8 @@ func CanTransitionWorkflowStatus(from, to types.WorkflowStatus) bool {
 	case types.WorkflowPending:
 		return to == types.WorkflowRunning || to == types.WorkflowFailed || to == types.WorkflowCancelled
 	case types.WorkflowRunning:
-		return to == types.WorkflowCompleted || to == types.WorkflowFailed || to == types.WorkflowCancelled
-	case types.WorkflowCompleted, types.WorkflowFailed, types.WorkflowCancelled:
+		return to == types.WorkflowSucceeded || to == types.WorkflowFailed || to == types.WorkflowCancelled
+	case types.WorkflowSucceeded, types.WorkflowFailed, types.WorkflowCancelled:
 		return false
 	default:
 		return false
@@ -41,13 +41,13 @@ func CanTransitionTaskStatus(from, to types.TaskStatus) bool {
 	}
 
 	switch from {
-	case types.TaskIdle:
-		return to == types.TaskRunning || to == types.TaskErrored || to == types.TaskCancelled
+	case types.TaskPending:
+		return to == types.TaskRunning || to == types.TaskFailed || to == types.TaskCancelled
 	case types.TaskRunning:
-		return to == types.TaskFinished || to == types.TaskRetryWait || to == types.TaskErrored || to == types.TaskCancelled
-	case types.TaskRetryWait:
-		return to == types.TaskRunning || to == types.TaskErrored || to == types.TaskCancelled
-	case types.TaskFinished, types.TaskErrored, types.TaskCancelled:
+		return to == types.TaskSucceeded || to == types.TaskWaitingRetry || to == types.TaskFailed || to == types.TaskCancelled
+	case types.TaskWaitingRetry:
+		return to == types.TaskRunning || to == types.TaskFailed || to == types.TaskCancelled
+	case types.TaskSucceeded, types.TaskFailed, types.TaskCancelled:
 		return false
 	default:
 		return false
@@ -62,7 +62,7 @@ func CanTransitionTaskAttemptStatus(from, to types.TaskAttemptStatus) bool {
 	}
 
 	switch from {
-	case types.TaskAttemptPrepared:
+	case types.TaskAttemptLaunchPending:
 		return to == types.TaskAttemptRunning ||
 			to == types.TaskAttemptCancelled ||
 			to == types.TaskAttemptAbandoned ||
@@ -99,7 +99,7 @@ func ValidateTaskAttemptStatusTransition(from, to types.TaskAttemptStatus) error
 
 // IsTerminalTaskAttemptStatus 判断 attempt 是否已经拥有最终解释。
 func IsTerminalTaskAttemptStatus(status types.TaskAttemptStatus) bool {
-	return status != types.TaskAttemptPrepared && status != types.TaskAttemptRunning && status != ""
+	return status != types.TaskAttemptLaunchPending && status != types.TaskAttemptRunning && status != ""
 }
 
 // ValidateTaskStatusTransition 对任务状态迁移进行校验。
@@ -110,18 +110,18 @@ func ValidateTaskStatusTransition(from, to types.TaskStatus) error {
 	return fmt.Errorf("repository: invalid task status transition %q -> %q", from, to)
 }
 
-// ValidateTaskRetryFields keeps RETRY_WAIT self-explanatory in every Store
+// ValidateTaskRetryFields keeps WAITING_RETRY self-explanatory in every Store
 // implementation. A task may not advertise a retry plan without an absolute
 // due time and next attempt number; non-wait states must not retain a live plan.
 func ValidateTaskRetryFields(status types.TaskStatus, nextRunAt *time.Time, nextAttempt uint32, failureKind types.TaskFailureKind, delay time.Duration) error {
-	if status == types.TaskRetryWait {
+	if status == types.TaskWaitingRetry {
 		if nextRunAt == nil || nextRunAt.IsZero() || nextAttempt == 0 || failureKind == types.TaskFailureNone || delay < 0 {
-			return fmt.Errorf("repository: RETRY_WAIT requires next_run_at, next attempt number, failure kind and non-negative delay")
+			return fmt.Errorf("repository: WAITING_RETRY requires next_run_at, next attempt number, failure kind and non-negative delay")
 		}
 		return nil
 	}
 	if nextRunAt != nil || nextAttempt != 0 || failureKind != types.TaskFailureNone || delay != 0 {
-		return fmt.Errorf("repository: non-RETRY_WAIT task transition retains retry plan")
+		return fmt.Errorf("repository: non-WAITING_RETRY task transition retains retry plan")
 	}
 	return nil
 }

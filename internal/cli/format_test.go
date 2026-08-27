@@ -139,7 +139,7 @@ func TestStatusBadge(t *testing.T) {
 		status string
 		want   string
 	}{
-		{"COMPLETED", "COMPLETED"},
+		{"SUCCEEDED", "SUCCEEDED"},
 		{"RUNNING", "RUNNING"},
 		{"PENDING", "PENDING"},
 		{"FAILED", "FAILED"},
@@ -186,7 +186,7 @@ func TestFormat_WorkflowStatus(t *testing.T) {
 	f := NewFormatter(&buf, true)
 	tasks := []TaskEntry{
 		{TaskID: "task-1", Status: "RUNNING", CurrentStep: "tool"},
-		{TaskID: "task-2", Status: "COMPLETED"},
+		{TaskID: "task-2", Status: "SUCCEEDED"},
 	}
 	f.WorkflowStatus("wf-456", "RUNNING", tasks, false)
 	out := buf.String()
@@ -204,14 +204,14 @@ func TestFormat_WorkflowStatus_RawOutput(t *testing.T) {
 	tasks := []TaskEntry{
 		{
 			TaskID:      "task-raw",
-			Status:      "COMPLETED",
+			Status:      "SUCCEEDED",
 			CurrentStep: "finish",
 			Output:      "line1\nline2\n",
 			Error:       "err-line1\nerr-line2\n",
 		},
 	}
 
-	f.WorkflowStatus("wf-raw", "COMPLETED", tasks, true)
+	f.WorkflowStatus("wf-raw", "SUCCEEDED", tasks, true)
 	out := buf.String()
 
 	if !strings.Contains(out, "output (raw):") {
@@ -232,9 +232,9 @@ func TestFormat_WorkflowStatus_SummaryOutputTruncates(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, true)
 	longOutput := strings.Repeat("x", 300)
-	tasks := []TaskEntry{{TaskID: "task-long", Status: "COMPLETED", Output: longOutput}}
+	tasks := []TaskEntry{{TaskID: "task-long", Status: "SUCCEEDED", Output: longOutput}}
 
-	f.WorkflowStatus("wf-long", "COMPLETED", tasks, false)
+	f.WorkflowStatus("wf-long", "SUCCEEDED", tasks, false)
 	out := buf.String()
 
 	if !strings.Contains(out, "output:") {
@@ -251,7 +251,7 @@ func TestFormat_WorkflowList(t *testing.T) {
 
 	workflows := []WorkflowListEntry{
 		{WorkflowID: "wf-2", Status: "RUNNING", SubmittedAt: time.Unix(1713002000, 0).UTC()},
-		{WorkflowID: "wf-1", Status: "COMPLETED", SubmittedAt: time.Unix(1713001000, 0).UTC()},
+		{WorkflowID: "wf-1", Status: "SUCCEEDED", SubmittedAt: time.Unix(1713001000, 0).UTC()},
 	}
 
 	f.WorkflowList(workflows)
@@ -263,7 +263,7 @@ func TestFormat_WorkflowList(t *testing.T) {
 	if !strings.Contains(out, "wf-2") || !strings.Contains(out, "wf-1") {
 		t.Fatal("missing workflow IDs")
 	}
-	if !strings.Contains(out, "RUNNING") || !strings.Contains(out, "COMPLETED") {
+	if !strings.Contains(out, "RUNNING") || !strings.Contains(out, "SUCCEEDED") {
 		t.Fatal("missing workflow status badges")
 	}
 }

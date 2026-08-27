@@ -272,7 +272,7 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 }
 
 // CancelWorkflow explicitly cancels one workflow. Unlike normal Shutdown, it
-// resolves RETRY_WAIT tasks instead of preserving them for restart recovery.
+// resolves WAITING_RETRY tasks instead of preserving them for restart recovery.
 func (e *Engine) CancelWorkflow(ctx context.Context, workflowID string) error {
 	if e.stateStore == nil {
 		return errStateStoreNotConfigured
@@ -297,7 +297,7 @@ func (e *Engine) CancelWorkflow(ctx context.Context, workflowID string) error {
 	}
 	now := e.nowUTC()
 	for _, task := range tasks {
-		if task.Status != types.TaskRetryWait && task.Status != types.TaskIdle {
+		if task.Status != types.TaskWaitingRetry && task.Status != types.TaskPending {
 			continue
 		}
 		if _, err := e.stateStore.TransitionTaskStatus(ctx, repository.TaskStatusTransition{
@@ -311,7 +311,7 @@ func (e *Engine) CancelWorkflow(ctx context.Context, workflowID string) error {
 	return nil
 }
 
-// runWorkflow drives one executable workflow fragment. RETRY_WAIT keeps the
+// runWorkflow drives one executable workflow fragment. WAITING_RETRY keeps the
 // workflow active and returns persisted retry plans; terminal runs close subscribers.
 func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orchestrator.DAG) []retryPlan {
 	terminal := true
@@ -415,9 +415,9 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 		return nil
 	}
 	if e.metrics != nil {
-		e.metrics.WorkflowsCompleted.Inc("status", string(types.WorkflowCompleted))
+		e.metrics.WorkflowsCompleted.Inc("status", string(types.WorkflowSucceeded))
 	}
-	if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowCompleted, ""); err != nil {
+	if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowSucceeded, ""); err != nil {
 		terminalErr := fmt.Errorf("persist workflow completed state: %w", err)
 		e.logger.Error("failed to persist workflow completed state", "workflow_id", workflowID, "error", err)
 		if failErr := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowFailed, terminalErr.Error()); failErr != nil {
@@ -512,7 +512,7 @@ func (e *Engine) persistInitialWorkflow(ctx context.Context, workflowID string, 
 				if err := tx.UpsertTask(txCtx, repository.WorkflowTask{
 					WorkflowID:  workflowID,
 					TaskID:      task.ID,
-					Status:      types.TaskIdle,
+					Status:      types.TaskPending,
 					CurrentStep: "queued",
 					Version:     1,
 					CreatedAt:   now,
@@ -536,7 +536,7 @@ func (e *Engine) persistInitialWorkflow(ctx context.Context, workflowID string, 
 	return repository.ErrVersionConflict
 }
 
-// prepareTaskAttempt atomically creates a PREPARED attempt and moves the task
+// prepareTaskAttempt atomically creates a LAUNCH_PENDING attempt and moves the task
 // summary to RUNNING before any process is allowed to start.
 func (e *Engine) prepareTaskAttempt(ctx context.Context, workflowID, taskID string) error {
 	for retry := 0; retry < initialPersistMaxAttempts; retry++ {
@@ -544,11 +544,11 @@ func (e *Engine) prepareTaskAttempt(ctx context.Context, workflowID, taskID stri
 		if err != nil {
 			return err
 		}
-		if current.Status != types.TaskIdle && current.Status != types.TaskRetryWait {
+		if current.Status != types.TaskPending && current.Status != types.TaskWaitingRetry {
 			return fmt.Errorf("engine: task %s/%s is %s, cannot create attempt", workflowID, taskID, current.Status)
 		}
 		now := e.nowUTC()
-		if current.Status == types.TaskRetryWait {
+		if current.Status == types.TaskWaitingRetry {
 			if current.NextRunAt == nil || current.NextRunAt.After(now) {
 				return fmt.Errorf("engine: task %s/%s retry is not due", workflowID, taskID)
 			}
@@ -568,7 +568,7 @@ func (e *Engine) prepareTaskAttempt(ctx context.Context, workflowID, taskID stri
 		}
 
 		attemptNumber := uint32(len(existing) + 1)
-		if current.Status == types.TaskRetryWait {
+		if current.Status == types.TaskWaitingRetry {
 			attemptNumber = current.NextAttemptNumber
 		}
 		attempt := repository.TaskAttempt{
@@ -576,7 +576,7 @@ func (e *Engine) prepareTaskAttempt(ctx context.Context, workflowID, taskID stri
 			WorkflowID:       workflowID,
 			TaskID:           taskID,
 			AttemptNumber:    attemptNumber,
-			Status:           types.TaskAttemptPrepared,
+			Status:           types.TaskAttemptLaunchPending,
 			EngineInstanceID: e.instanceID,
 			CreatedAt:        now,
 			UpdatedAt:        now,
@@ -614,7 +614,7 @@ func (e *Engine) prepareTaskAttempt(ctx context.Context, workflowID, taskID stri
 }
 
 // startTaskAttempt is the final persistence gate before executor launch.
-// PREPARED means launch was never authorized; RUNNING means side effects may
+// LAUNCH_PENDING means launch was never authorized; RUNNING means side effects may
 // have started, so an unknown result must recover as LOST instead of replaying.
 func (e *Engine) startTaskAttempt(ctx context.Context, workflowID, taskID string) error {
 	attemptID, ok := e.attempts.activeID(workflowID, taskID)
@@ -629,7 +629,7 @@ func (e *Engine) startTaskAttempt(ctx context.Context, workflowID, taskID string
 		if attempt.Status == types.TaskAttemptRunning {
 			return nil
 		}
-		if attempt.Status != types.TaskAttemptPrepared {
+		if attempt.Status != types.TaskAttemptLaunchPending {
 			return fmt.Errorf("engine: attempt %s is %s, cannot launch", attemptID, attempt.Status)
 		}
 		now := time.Now().UTC()
@@ -806,7 +806,7 @@ func (e *Engine) persistTaskResult(workflowID string, result types.TaskResult) e
 }
 
 // persistTaskResultWithRetry first persists the immutable attempt outcome. A
-// retryable failure is then atomically summarized as RETRY_WAIT on the task;
+// retryable failure is then atomically summarized as WAITING_RETRY on the task;
 // the old attempt remains terminal forever. Any persistence error is treated
 // as final, never as permission to retry a possibly side-effecting command.
 func (e *Engine) persistTaskResultWithRetry(workflowID string, taskDef orchestrator.TaskDef, result types.TaskResult, deadline *time.Time) (orchestrator.TaskResultAction, *retryPlan, error) {
@@ -819,7 +819,7 @@ func (e *Engine) persistTaskResultWithRetry(workflowID string, taskDef orchestra
 
 	attemptID, ok := e.attempts.activeID(workflowID, result.TaskID)
 	if !ok {
-		// No process started if the PREPARED attempt was never created or scheduling
+		// No process started if the LAUNCH_PENDING attempt was never created or scheduling
 		// was cancelled before launch; only the task summary needs to converge.
 		err := e.persistTaskResultWithoutAttempt(workflowID, result)
 		return orchestrator.TaskResultFailure, nil, err
@@ -857,7 +857,7 @@ func (e *Engine) persistTaskResultWithRetry(workflowID string, taskDef orchestra
 				}
 				_, err := tx.TransitionTaskStatus(txCtx, repository.TaskStatusTransition{
 					WorkflowID: workflowID, TaskID: result.TaskID, ExpectedVersion: current.Version,
-					ToStatus: types.TaskRetryWait, CurrentStep: "retry-wait", Output: result.Output,
+					ToStatus: types.TaskWaitingRetry, CurrentStep: "retry-wait", Output: result.Output,
 					Error: result.Error, NextRunAt: &plan.nextRunAt, NextAttemptNumber: attempt.AttemptNumber + 1,
 					RetryFailureKind: failureKind, RetryDelay: delay, UpdatedAt: now,
 				})
@@ -893,11 +893,11 @@ func (e *Engine) persistTaskResultWithoutAttempt(workflowID string, result types
 		if err != nil {
 			return err
 		}
-		if current.Status == types.TaskFinished || current.Status == types.TaskErrored || current.Status == types.TaskCancelled {
+		if current.Status == types.TaskSucceeded || current.Status == types.TaskFailed || current.Status == types.TaskCancelled {
 			return nil
 		}
 		now := time.Now().UTC()
-		status := types.TaskErrored
+		status := types.TaskFailed
 		step := "error-before-attempt"
 		if result.FailureKind == types.TaskFailureCancelled {
 			status = types.TaskCancelled
@@ -1000,7 +1000,7 @@ func (e *Engine) markAttemptPersistenceFailure(workflowID, taskID, attemptID str
 	if err != nil {
 		return err
 	}
-	if task.Status != types.TaskRunning && task.Status != types.TaskIdle {
+	if task.Status != types.TaskRunning && task.Status != types.TaskPending {
 		return fmt.Errorf("engine: cannot mark persistence failure for task in %s", task.Status)
 	}
 	now := time.Now().UTC()
@@ -1021,7 +1021,7 @@ func (e *Engine) markAttemptPersistenceFailure(workflowID, taskID, attemptID str
 			WorkflowID:      workflowID,
 			TaskID:          taskID,
 			ExpectedVersion: task.Version,
-			ToStatus:        types.TaskErrored,
+			ToStatus:        types.TaskFailed,
 			CurrentStep:     "persistence-failed",
 			Error:           cause.Error(),
 			FinishedAt:      &now,
@@ -1033,7 +1033,7 @@ func (e *Engine) markAttemptPersistenceFailure(workflowID, taskID, attemptID str
 
 func taskResultOutcome(result types.TaskResult) (types.TaskAttemptStatus, types.TaskStatus, string, types.TaskFailureKind) {
 	if result.Success {
-		return types.TaskAttemptSucceeded, types.TaskFinished, "finish", types.TaskFailureNone
+		return types.TaskAttemptSucceeded, types.TaskSucceeded, "finish", types.TaskFailureNone
 	}
 	kind := result.FailureKind
 	if kind == types.TaskFailureNone {
@@ -1041,24 +1041,24 @@ func taskResultOutcome(result types.TaskResult) (types.TaskAttemptStatus, types.
 	}
 	switch kind {
 	case types.TaskFailureStart:
-		return types.TaskAttemptStartFailed, types.TaskErrored, "start-failed", kind
+		return types.TaskAttemptStartFailed, types.TaskFailed, "start-failed", kind
 	case types.TaskFailureTimeout:
-		return types.TaskAttemptTimedOut, types.TaskErrored, "timed-out", kind
+		return types.TaskAttemptTimedOut, types.TaskFailed, "timed-out", kind
 	case types.TaskFailureCancelled:
 		return types.TaskAttemptCancelled, types.TaskCancelled, "cancelled", kind
 	case types.TaskFailureStatePersistence:
-		return types.TaskAttemptPersistenceFailed, types.TaskErrored, "persistence-failed", kind
+		return types.TaskAttemptPersistenceFailed, types.TaskFailed, "persistence-failed", kind
 	case types.TaskFailureLost:
-		return types.TaskAttemptLost, types.TaskErrored, "lost", kind
+		return types.TaskAttemptLost, types.TaskFailed, "lost", kind
 	case types.TaskFailureAbandoned:
-		return types.TaskAttemptAbandoned, types.TaskErrored, "abandoned", kind
+		return types.TaskAttemptAbandoned, types.TaskFailed, "abandoned", kind
 	default:
-		return types.TaskAttemptFailed, types.TaskErrored, "error", kind
+		return types.TaskAttemptFailed, types.TaskFailed, "error", kind
 	}
 }
 
 func isTerminalWorkflowStatus(status types.WorkflowStatus) bool {
-	return status == types.WorkflowCompleted || status == types.WorkflowFailed || status == types.WorkflowCancelled
+	return status == types.WorkflowSucceeded || status == types.WorkflowFailed || status == types.WorkflowCancelled
 }
 
 // taskSnapshotToResult converts a persisted task summary to the public TaskResult view.
@@ -1070,9 +1070,9 @@ func taskSnapshotToResult(task repository.WorkflowTask) types.TaskResult {
 		Error:      task.Error,
 	}
 	switch task.Status {
-	case types.TaskFinished:
+	case types.TaskSucceeded:
 		result.Success = true
-	case types.TaskErrored:
+	case types.TaskFailed:
 		result.Success = false
 	default:
 		result.Success = false

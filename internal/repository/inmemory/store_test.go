@@ -242,7 +242,7 @@ func TestListWorkflowsRecentFirst(t *testing.T) {
 	inputs := []repository.Workflow{
 		{WorkflowID: "wf-1", Status: types.WorkflowPending, Version: 1, SubmittedAt: base.Add(-2 * time.Minute), CreatedAt: base.Add(-2 * time.Minute), UpdatedAt: base.Add(-2 * time.Minute)},
 		{WorkflowID: "wf-2", Status: types.WorkflowRunning, Version: 1, SubmittedAt: base.Add(-1 * time.Minute), CreatedAt: base.Add(-1 * time.Minute), UpdatedAt: base.Add(-1 * time.Minute)},
-		{WorkflowID: "wf-3", Status: types.WorkflowCompleted, Version: 1, SubmittedAt: base, CreatedAt: base, UpdatedAt: base},
+		{WorkflowID: "wf-3", Status: types.WorkflowSucceeded, Version: 1, SubmittedAt: base, CreatedAt: base, UpdatedAt: base},
 	}
 
 	for _, wf := range inputs {

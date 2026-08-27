@@ -62,8 +62,8 @@ tasks:
 	if err != nil {
 		t.Fatalf("GetStatus: %v", err)
 	}
-	if state.Status != types.WorkflowCompleted {
-		t.Fatalf("expected COMPLETED, got %s (error: %s)", state.Status, state.Error)
+	if state.Status != types.WorkflowSucceeded {
+		t.Fatalf("expected SUCCEEDED, got %s (error: %s)", state.Status, state.Error)
 	}
 	if len(state.Results) != 2 {
 		t.Fatalf("expected 2 results, got %d", len(state.Results))

@@ -176,7 +176,7 @@ tasks:
 			t.Fatalf("GetWorkflowStatus: %v", err)
 		}
 		finalStatus = st.GetStatus()
-		if finalStatus == "COMPLETED" || finalStatus == "FAILED" {
+		if finalStatus == "SUCCEEDED" || finalStatus == "FAILED" {
 			break
 		}
 		select {
@@ -186,8 +186,8 @@ tasks:
 		}
 	}
 
-	if finalStatus != "COMPLETED" {
-		t.Fatalf("expected COMPLETED, got %s", finalStatus)
+	if finalStatus != "SUCCEEDED" {
+		t.Fatalf("expected SUCCEEDED, got %s", finalStatus)
 	}
 }
 
@@ -277,7 +277,7 @@ tasks:
 		if err != nil {
 			t.Fatalf("GetWorkflowStatus: %v", err)
 		}
-		if st.GetStatus() == "COMPLETED" {
+		if st.GetStatus() == "SUCCEEDED" {
 			return
 		}
 		if st.GetStatus() == "FAILED" {
@@ -324,7 +324,7 @@ tasks:
 		if err != nil {
 			t.Fatalf("GetWorkflowStatus: %v", err)
 		}
-		if st.GetStatus() == "COMPLETED" {
+		if st.GetStatus() == "SUCCEEDED" {
 			return
 		}
 		if st.GetStatus() == "FAILED" {
@@ -413,7 +413,7 @@ tasks:
 			if err != nil {
 				t.Fatalf("GetWorkflowStatus(%s): %v", id, err)
 			}
-			if st.GetStatus() == "COMPLETED" {
+			if st.GetStatus() == "SUCCEEDED" {
 				break
 			}
 			if st.GetStatus() == "FAILED" {

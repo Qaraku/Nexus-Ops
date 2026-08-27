@@ -74,7 +74,7 @@ func BenchmarkEngine_SubmitSingleTask(b *testing.B) {
 		}
 		for {
 			st, _ := eng.GetStatus(id)
-			if st.Status == "COMPLETED" || st.Status == "FAILED" {
+			if st.Status == "SUCCEEDED" || st.Status == "FAILED" {
 				break
 			}
 			time.Sleep(time.Microsecond)
@@ -94,7 +94,7 @@ func BenchmarkEngine_SubmitParallel(b *testing.B) {
 		}
 		for {
 			st, _ := eng.GetStatus(id)
-			if st.Status == "COMPLETED" || st.Status == "FAILED" {
+			if st.Status == "SUCCEEDED" || st.Status == "FAILED" {
 				break
 			}
 			time.Sleep(time.Microsecond)
@@ -114,7 +114,7 @@ func BenchmarkEngine_SubmitDiamond(b *testing.B) {
 		}
 		for {
 			st, _ := eng.GetStatus(id)
-			if st.Status == "COMPLETED" || st.Status == "FAILED" {
+			if st.Status == "SUCCEEDED" || st.Status == "FAILED" {
 				break
 			}
 			time.Sleep(time.Microsecond)
@@ -146,7 +146,7 @@ func BenchmarkEngine_ConcurrentSubmit(b *testing.B) {
 			}
 			for {
 				st, _ := eng.GetStatus(id)
-				if st.Status == "COMPLETED" || st.Status == "FAILED" {
+				if st.Status == "SUCCEEDED" || st.Status == "FAILED" {
 					break
 				}
 				time.Sleep(time.Microsecond)

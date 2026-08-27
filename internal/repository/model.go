@@ -34,7 +34,7 @@ type WorkflowTask struct {
 	Version     uint64
 	StartedAt   *time.Time
 	FinishedAt  *time.Time
-	// 下列字段只在 RETRY_WAIT 有效；其他状态必须清除该等待计划。
+	// 下列字段只在 WAITING_RETRY 有效；其他状态必须清除该等待计划。
 	NextRunAt         *time.Time
 	NextAttemptNumber uint32
 	RetryFailureKind  types.TaskFailureKind

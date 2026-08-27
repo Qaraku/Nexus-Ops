@@ -21,7 +21,7 @@ type WorkflowStatus string
 const (
 	WorkflowPending   WorkflowStatus = "PENDING"
 	WorkflowRunning   WorkflowStatus = "RUNNING"
-	WorkflowCompleted WorkflowStatus = "COMPLETED"
+	WorkflowSucceeded WorkflowStatus = "SUCCEEDED"
 	WorkflowFailed    WorkflowStatus = "FAILED"
 	WorkflowCancelled WorkflowStatus = "CANCELLED"
 )
@@ -31,21 +31,21 @@ const (
 type TaskStatus string
 
 const (
-	TaskIdle      TaskStatus = "IDLE"
-	TaskRunning   TaskStatus = "RUNNING"
-	TaskRetryWait TaskStatus = "RETRY_WAIT"
-	TaskFinished  TaskStatus = "FINISHED"
-	TaskErrored   TaskStatus = "ERRORED"
-	TaskCancelled TaskStatus = "CANCELLED"
+	TaskPending      TaskStatus = "PENDING"
+	TaskRunning      TaskStatus = "RUNNING"
+	TaskWaitingRetry TaskStatus = "WAITING_RETRY"
+	TaskSucceeded    TaskStatus = "SUCCEEDED"
+	TaskFailed       TaskStatus = "FAILED"
+	TaskCancelled    TaskStatus = "CANCELLED"
 )
 
 // TaskAttemptStatus 表示一次实际任务执行的生命周期。
-// PREPARED 表示执行事实已落库、但执行器尚未获准启动进程；RUNNING 之后的
+// LAUNCH_PENDING 表示执行事实已落库、但执行器尚未获准启动进程；RUNNING 之后的
 // 状态均为终态。任务主表只保存最新汇总状态，历史以 attempt 为准。
 type TaskAttemptStatus string
 
 const (
-	TaskAttemptPrepared          TaskAttemptStatus = "PREPARED"
+	TaskAttemptLaunchPending     TaskAttemptStatus = "LAUNCH_PENDING"
 	TaskAttemptRunning           TaskAttemptStatus = "RUNNING"
 	TaskAttemptSucceeded         TaskAttemptStatus = "SUCCEEDED"
 	TaskAttemptStartFailed       TaskAttemptStatus = "START_FAILED"

@@ -164,7 +164,7 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 			Error:             task.Error,
 			LastAttemptNumber: lastAttempt,
 			MaxAttempts:       maxAttempts[task.TaskID],
-			RetryWaiting:      task.Status == types.TaskRetryWait,
+			RetryWaiting:      task.Status == types.TaskWaitingRetry,
 			NextRunAtUnix:     nextRunAt,
 			RetryFailureKind:  string(task.RetryFailureKind),
 			RetryDelayMillis:  task.RetryDelay.Milliseconds(),
@@ -179,7 +179,7 @@ func (h *handler) GetWorkflowStatus(ctx context.Context, req *pb.GetWorkflowStat
 }
 
 // CancelWorkflow propagates an explicit user cancellation into both active
-// executors and durable RETRY_WAIT plans.
+// executors and durable WAITING_RETRY plans.
 func (h *handler) CancelWorkflow(ctx context.Context, req *pb.CancelWorkflowRequest) (*pb.CancelWorkflowResponse, error) {
 	h.incGRPC("CancelWorkflow")
 	if req.GetWorkflowId() == "" {

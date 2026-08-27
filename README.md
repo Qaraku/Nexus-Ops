@@ -163,7 +163,7 @@ tasks:
 ```
 
 - 每次重试都会产生独立的 attempt、日志和 attempt 编号；旧 attempt 不会被复用。
-- `RETRY_WAIT` 与绝对 `next_run_at` 会持久化。正常服务关闭保留等待计划，重启后按原时间继续；用户取消会使其失效。
+- `WAITING_RETRY` 与绝对 `next_run_at` 会持久化。正常服务关闭保留等待计划，重启后按原时间继续；用户取消会使其失效。
 - `CANCELLED`、`LOST`、`ABANDONED`、状态持久化失败及未知结果永远不会自动重试。
 - 重试不等于业务幂等。任务作者必须保证对外部系统的副作用可安全重复；脚本可使用 `NEXUSOPS_WORKFLOW_ID`、`NEXUSOPS_TASK_ID`、`NEXUSOPS_ATTEMPT_ID` 实现业务去重。
 

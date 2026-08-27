@@ -725,7 +725,7 @@ func upsertTask(workflows map[string]repository.Workflow, tasks map[string]map[s
 		return repository.ErrWorkflowNotFound
 	}
 	if task.Status == "" {
-		task.Status = types.TaskIdle
+		task.Status = types.TaskPending
 	}
 	if task.Version == 0 {
 		task.Version = 1
@@ -841,10 +841,10 @@ func createTaskAttempt(workflows map[string]repository.Workflow, tasks map[strin
 		return errors.New("inmemory store: task attempt identity is required")
 	}
 	if attempt.Status == "" {
-		attempt.Status = types.TaskAttemptPrepared
+		attempt.Status = types.TaskAttemptLaunchPending
 	}
-	if attempt.Status != types.TaskAttemptPrepared {
-		return fmt.Errorf("inmemory store: new task attempt %q must be PREPARED", attempt.AttemptID)
+	if attempt.Status != types.TaskAttemptLaunchPending {
+		return fmt.Errorf("inmemory store: new task attempt %q must be LAUNCH_PENDING", attempt.AttemptID)
 	}
 	if _, ok := workflows[attempt.WorkflowID]; !ok {
 		return repository.ErrWorkflowNotFound
