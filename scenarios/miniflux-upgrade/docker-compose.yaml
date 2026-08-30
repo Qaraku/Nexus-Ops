@@ -1,0 +1,83 @@
+name: nextops-miniflux-upgrade
+
+services:
+  control-db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: miniflux
+      POSTGRES_USER: miniflux
+      POSTGRES_PASSWORD: miniflux
+    volumes:
+      - miniflux_control_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U miniflux -d miniflux"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  failure-db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - miniflux_failure_db_data:/var/lib/postgresql/data
+      - ./failure/001_hstore_owner.sql:/docker-entrypoint-initdb.d/001_hstore_owner.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  control:
+    image: ghcr.io/miniflux/miniflux:${MINIFLUX_VERSION:-2.2.13}
+    environment:
+      DATABASE_URL: postgres://miniflux:miniflux@control-db/miniflux?sslmode=disable
+      RUN_MIGRATIONS: ${RUN_MIGRATIONS:-0}
+      CREATE_ADMIN: ${CREATE_ADMIN:-0}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-fixture-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-fixture-admin-pass}
+      BASE_URL: http://127.0.0.1:${MINIFLUX_CONTROL_PORT:-13100}
+    ports:
+      - "${MINIFLUX_CONTROL_PORT:-13100}:8080"
+    depends_on:
+      control-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/bin/miniflux", "-healthcheck", "auto"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+    restart: "no"
+
+  failure:
+    image: ghcr.io/miniflux/miniflux:${MINIFLUX_VERSION:-2.2.13}
+    environment:
+      DATABASE_URL: postgres://miniflux:miniflux@failure-db/miniflux?sslmode=disable
+      RUN_MIGRATIONS: ${RUN_MIGRATIONS:-0}
+      CREATE_ADMIN: ${CREATE_ADMIN:-0}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-fixture-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-fixture-admin-pass}
+      BASE_URL: http://127.0.0.1:${MINIFLUX_FAILURE_PORT:-13101}
+    ports:
+      - "${MINIFLUX_FAILURE_PORT:-13101}:8080"
+    depends_on:
+      failure-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "/usr/bin/miniflux", "-healthcheck", "auto"]
+      interval: 3s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: "no"
+
+volumes:
+  miniflux_control_db_data:
+  miniflux_failure_db_data:
+
+networks:
+  default:
+    name: nextops-miniflux-upgrade
