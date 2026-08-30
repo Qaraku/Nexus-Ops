@@ -136,6 +136,12 @@ func (f *Formatter) StatusBadge(status string) string {
 		return f.c(Red+Bold, "✗ FAILED")
 	case "CANCELLED":
 		return f.c(Dim, "⊘ CANCELLED")
+	case "LOST":
+		return f.c(Red+Bold, "✗ LOST")
+	case "ABANDONED":
+		return f.c(Yellow+Bold, "! ABANDONED")
+	case "START_FAILED", "TIMED_OUT", "PERSISTENCE_FAILED":
+		return f.c(Red+Bold, "✗ "+strings.ToUpper(status))
 	default:
 		return status
 	}
@@ -263,6 +269,91 @@ func (f *Formatter) WorkflowStatus(id, status string, tasks []TaskEntry, rawOutp
 				f.renderTaskField("output", a.Output, Dim, rawOutput)
 			}
 		}
+	}
+	fmt.Fprintln(f.w)
+}
+
+// TaskAttempts renders immutable attempt history for one workflow task.
+func (f *Formatter) TaskAttempts(workflowID, taskID string, attempts []AttemptEntry, rawOutput bool) {
+	f.Header("Task Attempts")
+	f.Info("Workflow", workflowID)
+	f.Info("Task", taskID)
+	if len(attempts) == 0 {
+		fmt.Fprintf(f.w, "\n  %s\n\n", f.c(Dim, "No attempts found"))
+		return
+	}
+
+	fmt.Fprintf(f.w, "\n  %s\n", f.c(Bold, "Attempts:"))
+	for _, attempt := range attempts {
+		fmt.Fprintf(f.w, "    %s  %s  %s\n",
+			f.c(Dim, "├─"),
+			f.c(Bold, fmt.Sprintf("Attempt #%d", attempt.AttemptNumber)),
+			f.StatusBadge(attempt.Status),
+		)
+		f.attemptInfo("id", attempt.AttemptID)
+		f.attemptInfo("failure kind", attempt.FailureKind)
+		if attempt.ExitCode != nil {
+			f.attemptInfo("exit code", fmt.Sprintf("%d", *attempt.ExitCode))
+		}
+		f.attemptInfo("exit signal", attempt.ExitSignal)
+		f.attemptTime("created", attempt.CreatedAt)
+		f.attemptTime("started", attempt.StartedAt)
+		f.attemptTime("finished", attempt.FinishedAt)
+		f.attemptTime("recovered", attempt.RecoveredAt)
+		if attempt.RecoveryReason != "" {
+			f.renderTaskField("recovery reason", attempt.RecoveryReason, Yellow, rawOutput)
+		}
+		if attempt.ErrorSummary != "" {
+			f.renderTaskField("error", attempt.ErrorSummary, Red, rawOutput)
+		}
+		if attempt.Output != "" {
+			f.renderTaskField("output", attempt.Output, Dim, rawOutput)
+		}
+	}
+	fmt.Fprintln(f.w)
+}
+
+func (f *Formatter) attemptInfo(label, value string) {
+	if value == "" {
+		return
+	}
+	fmt.Fprintf(f.w, "      %s %s\n", f.c(Dim, "│ "+label+":"), f.c(White, value))
+}
+
+func (f *Formatter) attemptTime(label string, value time.Time) {
+	if value.IsZero() {
+		return
+	}
+	f.attemptInfo(label, value.UTC().Format("2006-01-02 15:04:05.000Z07:00"))
+}
+
+// TaskAttemptLogs renders a chronological page of persisted execution events.
+func (f *Formatter) TaskAttemptLogs(attemptID string, page AttemptLogPage) {
+	f.Header("Attempt Logs")
+	f.Info("Attempt", attemptID)
+	if len(page.Logs) == 0 {
+		fmt.Fprintf(f.w, "\n  %s\n", f.c(Dim, "No persisted logs found"))
+	} else {
+		fmt.Fprintf(f.w, "\n  %s\n", f.c(Bold, "Logs:"))
+		for _, log := range page.Logs {
+			timestamp := "-"
+			if !log.OccurredAt.IsZero() {
+				timestamp = log.OccurredAt.UTC().Format("2006-01-02 15:04:05.000Z07:00")
+			}
+			fmt.Fprintf(f.w, "    %s  %s  %s  %s\n",
+				f.c(Dim, "├─"), timestamp, f.c(Bold, log.Kind), f.c(Dim, fmt.Sprintf("#%d", log.ID)))
+			for _, line := range strings.Split(log.Content, "\n") {
+				if line != "" {
+					fmt.Fprintf(f.w, "      %s %s\n", f.c(Dim, "│"), line)
+				}
+			}
+			if log.ToolCall != "" {
+				fmt.Fprintf(f.w, "      %s %s\n", f.c(Dim, "│ tool:"), f.c(Green, log.ToolCall))
+			}
+		}
+	}
+	if page.NextCursor != "" {
+		f.Info("Next cursor", page.NextCursor)
 	}
 	fmt.Fprintln(f.w)
 }

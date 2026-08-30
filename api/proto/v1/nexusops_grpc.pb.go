@@ -32,22 +32,21 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 //
-// NexusEngine 是 Nexus-Ops 的核心控制面服务。
+// NexusEngine is the Nexus-Ops control-plane service.
 type NexusEngineClient interface {
-	// SubmitWorkflow 接收工作流定义并启动执行。
+	// SubmitWorkflow accepts a workflow definition and starts execution.
 	SubmitWorkflow(ctx context.Context, in *SubmitWorkflowRequest, opts ...grpc.CallOption) (*SubmitWorkflowResponse, error)
-	// ListWorkflows 返回最近的工作流列表。
+	// ListWorkflows returns recent workflows.
 	ListWorkflows(ctx context.Context, in *ListWorkflowsRequest, opts ...grpc.CallOption) (*ListWorkflowsResponse, error)
-	// GetWorkflowStatus 返回工作流当前状态。
+	// GetWorkflowStatus returns the current workflow state.
 	GetWorkflowStatus(ctx context.Context, in *GetWorkflowStatusRequest, opts ...grpc.CallOption) (*GetWorkflowStatusResponse, error)
-	// CancelWorkflow 取消一个尚未终态的工作流及其等待重试计划。
+	// CancelWorkflow cancels a non-terminal workflow and its retry plan.
 	CancelWorkflow(ctx context.Context, in *CancelWorkflowRequest, opts ...grpc.CallOption) (*CancelWorkflowResponse, error)
-	// ListTaskAttempts 返回一个任务不可变的执行历史。
+	// ListTaskAttempts returns immutable execution history for a task.
 	ListTaskAttempts(ctx context.Context, in *ListTaskAttemptsRequest, opts ...grpc.CallOption) (*ListTaskAttemptsResponse, error)
-	// ListTaskAttemptLogs 返回一次 attempt 的 stdout/stderr 与执行事件。
+	// ListTaskAttemptLogs returns stdout/stderr and execution events for an attempt.
 	ListTaskAttemptLogs(ctx context.Context, in *ListTaskAttemptLogsRequest, opts ...grpc.CallOption) (*ListTaskAttemptLogsResponse, error)
-	// StreamEvents 打开服务端流，
-	// 持续推送指定工作流的实时执行事件。
+	// StreamEvents opens a server stream for live execution events.
 	StreamEvents(ctx context.Context, in *StreamEventsRequest, opts ...grpc.CallOption) (grpc.ServerStreamingClient[ExecutionEvent], error)
 }
 
@@ -142,22 +141,21 @@ type NexusEngine_StreamEventsClient = grpc.ServerStreamingClient[ExecutionEvent]
 // All implementations must embed UnimplementedNexusEngineServer
 // for forward compatibility.
 //
-// NexusEngine 是 Nexus-Ops 的核心控制面服务。
+// NexusEngine is the Nexus-Ops control-plane service.
 type NexusEngineServer interface {
-	// SubmitWorkflow 接收工作流定义并启动执行。
+	// SubmitWorkflow accepts a workflow definition and starts execution.
 	SubmitWorkflow(context.Context, *SubmitWorkflowRequest) (*SubmitWorkflowResponse, error)
-	// ListWorkflows 返回最近的工作流列表。
+	// ListWorkflows returns recent workflows.
 	ListWorkflows(context.Context, *ListWorkflowsRequest) (*ListWorkflowsResponse, error)
-	// GetWorkflowStatus 返回工作流当前状态。
+	// GetWorkflowStatus returns the current workflow state.
 	GetWorkflowStatus(context.Context, *GetWorkflowStatusRequest) (*GetWorkflowStatusResponse, error)
-	// CancelWorkflow 取消一个尚未终态的工作流及其等待重试计划。
+	// CancelWorkflow cancels a non-terminal workflow and its retry plan.
 	CancelWorkflow(context.Context, *CancelWorkflowRequest) (*CancelWorkflowResponse, error)
-	// ListTaskAttempts 返回一个任务不可变的执行历史。
+	// ListTaskAttempts returns immutable execution history for a task.
 	ListTaskAttempts(context.Context, *ListTaskAttemptsRequest) (*ListTaskAttemptsResponse, error)
-	// ListTaskAttemptLogs 返回一次 attempt 的 stdout/stderr 与执行事件。
+	// ListTaskAttemptLogs returns stdout/stderr and execution events for an attempt.
 	ListTaskAttemptLogs(context.Context, *ListTaskAttemptLogsRequest) (*ListTaskAttemptLogsResponse, error)
-	// StreamEvents 打开服务端流，
-	// 持续推送指定工作流的实时执行事件。
+	// StreamEvents opens a server stream for live execution events.
 	StreamEvents(*StreamEventsRequest, grpc.ServerStreamingServer[ExecutionEvent]) error
 	mustEmbedUnimplementedNexusEngineServer()
 }

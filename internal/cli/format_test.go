@@ -245,6 +245,36 @@ func TestFormat_WorkflowStatus_SummaryOutputTruncates(t *testing.T) {
 	}
 }
 
+func TestFormat_TaskAttemptsIncludesRecoveryEvidence(t *testing.T) {
+	var buf bytes.Buffer
+	f := NewFormatter(&buf, true)
+	f.TaskAttempts("wf-1", "migrate", []AttemptEntry{{
+		AttemptID: "att-1", AttemptNumber: 1, Status: "LOST", FailureKind: "LOST",
+		RecoveryReason: "recovery: previous Engine exited after launch was authorized",
+	}}, false)
+	out := buf.String()
+	for _, want := range []string{"wf-1", "migrate", "Attempt #1", "LOST", "att-1", "recovery reason"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("attempt output missing %q: %s", want, out)
+		}
+	}
+}
+
+func TestFormat_TaskAttemptLogsIncludesCursor(t *testing.T) {
+	var buf bytes.Buffer
+	f := NewFormatter(&buf, true)
+	f.TaskAttemptLogs("att-1", AttemptLogPage{
+		Logs:       []AttemptLogEntry{{ID: 7, Kind: "stdout", Content: "side effect complete"}},
+		NextCursor: "300:7",
+	})
+	out := buf.String()
+	for _, want := range []string{"att-1", "stdout", "side effect complete", "300:7"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("log output missing %q: %s", want, out)
+		}
+	}
+}
+
 func TestFormat_WorkflowList(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, true)

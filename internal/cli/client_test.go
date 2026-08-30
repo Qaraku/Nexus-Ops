@@ -17,9 +17,11 @@ import (
 // mockServer 实现 NexusEngineServer 接口，用于测试。
 type mockServer struct {
 	pb.UnimplementedNexusEngineServer
-	submitResp *pb.SubmitWorkflowResponse
-	statusResp *pb.GetWorkflowStatusResponse
-	events     []*pb.ExecutionEvent
+	submitResp  *pb.SubmitWorkflowResponse
+	statusResp  *pb.GetWorkflowStatusResponse
+	attemptResp *pb.ListTaskAttemptsResponse
+	logResp     *pb.ListTaskAttemptLogsResponse
+	events      []*pb.ExecutionEvent
 }
 
 func (m *mockServer) SubmitWorkflow(_ context.Context, req *pb.SubmitWorkflowRequest) (*pb.SubmitWorkflowResponse, error) {
@@ -57,6 +59,20 @@ func (m *mockServer) GetWorkflowStatus(_ context.Context, req *pb.GetWorkflowSta
 			{TaskId: "task-2", Status: "SUCCEEDED"},
 		},
 	}, nil
+}
+
+func (m *mockServer) ListTaskAttempts(_ context.Context, _ *pb.ListTaskAttemptsRequest) (*pb.ListTaskAttemptsResponse, error) {
+	if m.attemptResp != nil {
+		return m.attemptResp, nil
+	}
+	return &pb.ListTaskAttemptsResponse{}, nil
+}
+
+func (m *mockServer) ListTaskAttemptLogs(_ context.Context, _ *pb.ListTaskAttemptLogsRequest) (*pb.ListTaskAttemptLogsResponse, error) {
+	if m.logResp != nil {
+		return m.logResp, nil
+	}
+	return &pb.ListTaskAttemptLogsResponse{}, nil
 }
 
 func (m *mockServer) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerStreamingServer[pb.ExecutionEvent]) error {
@@ -147,6 +163,44 @@ func TestWorkflowStatus(t *testing.T) {
 	}
 	if result.Tasks[0].TaskID != "task-1" {
 		t.Errorf("first task = %q, want 'task-1'", result.Tasks[0].TaskID)
+	}
+}
+
+func TestListTaskAttempts(t *testing.T) {
+	mock := &mockServer{attemptResp: &pb.ListTaskAttemptsResponse{Attempts: []*pb.TaskAttemptEntry{{
+		AttemptId: "att-1", AttemptNumber: 1, Status: "LOST", FailureKind: "LOST",
+		ErrorSummary: "execution result is unknown", RecoveryReason: "recovery: result unknown",
+		CreatedAtUnix: 100, RecoveredAtUnix: 200,
+	}}}}
+	client, cleanup := startMockServer(t, mock)
+	defer cleanup()
+
+	attempts, err := client.ListTaskAttempts(context.Background(), "wf-1", "migrate")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != "LOST" || attempts[0].RecoveryReason == "" {
+		t.Fatalf("attempts = %+v", attempts)
+	}
+	if attempts[0].RecoveredAt.IsZero() || attempts[0].AttemptID != "att-1" {
+		t.Fatalf("attempt timestamps/identity = %+v", attempts[0])
+	}
+}
+
+func TestListTaskAttemptLogs(t *testing.T) {
+	mock := &mockServer{logResp: &pb.ListTaskAttemptLogsResponse{
+		Logs:       []*pb.TaskAttemptLogEntry{{Id: 7, TaskId: "migrate", Kind: "stdout", Content: "side effect complete", OccurredAtUnix: 300}},
+		NextCursor: "300:7",
+	}}
+	client, cleanup := startMockServer(t, mock)
+	defer cleanup()
+
+	page, err := client.ListTaskAttemptLogs(context.Background(), "att-1", 10, true, "")
+	if err != nil {
+		t.Fatalf("ListTaskAttemptLogs: %v", err)
+	}
+	if len(page.Logs) != 1 || page.Logs[0].Content != "side effect complete" || page.NextCursor != "300:7" {
+		t.Fatalf("page = %+v", page)
 	}
 }
 

@@ -224,6 +224,10 @@ func (h *handler) ListTaskAttempts(ctx context.Context, req *pb.ListTaskAttempts
 		if attempt.FinishedAt != nil {
 			entry.FinishedAtUnix = attempt.FinishedAt.Unix()
 		}
+		if attempt.RecoveredAt != nil {
+			entry.RecoveredAtUnix = attempt.RecoveredAt.Unix()
+		}
+		entry.RecoveryReason = attempt.RecoveryReason
 		entries = append(entries, entry)
 	}
 	return &pb.ListTaskAttemptsResponse{Attempts: entries}, nil

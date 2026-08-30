@@ -4,33 +4,32 @@ package nexusops.v1;
 
 option go_package = "github.com/nexus-ops/nexus-ops/api/proto/v1";
 
-// NexusEngine 是 Nexus-Ops 的核心控制面服务。
+// NexusEngine is the Nexus-Ops control-plane service.
 service NexusEngine {
-  // SubmitWorkflow 接收工作流定义并启动执行。
+  // SubmitWorkflow accepts a workflow definition and starts execution.
   rpc SubmitWorkflow(SubmitWorkflowRequest) returns (SubmitWorkflowResponse);
 
-  // ListWorkflows 返回最近的工作流列表。
+  // ListWorkflows returns recent workflows.
   rpc ListWorkflows(ListWorkflowsRequest) returns (ListWorkflowsResponse);
 
-  // GetWorkflowStatus 返回工作流当前状态。
+  // GetWorkflowStatus returns the current workflow state.
   rpc GetWorkflowStatus(GetWorkflowStatusRequest) returns (GetWorkflowStatusResponse);
 
-  // CancelWorkflow 取消一个尚未终态的工作流及其等待重试计划。
+  // CancelWorkflow cancels a non-terminal workflow and its retry plan.
   rpc CancelWorkflow(CancelWorkflowRequest) returns (CancelWorkflowResponse);
 
-  // ListTaskAttempts 返回一个任务不可变的执行历史。
+  // ListTaskAttempts returns immutable execution history for a task.
   rpc ListTaskAttempts(ListTaskAttemptsRequest) returns (ListTaskAttemptsResponse);
 
-  // ListTaskAttemptLogs 返回一次 attempt 的 stdout/stderr 与执行事件。
+  // ListTaskAttemptLogs returns stdout/stderr and execution events for an attempt.
   rpc ListTaskAttemptLogs(ListTaskAttemptLogsRequest) returns (ListTaskAttemptLogsResponse);
 
-  // StreamEvents 打开服务端流，
-  // 持续推送指定工作流的实时执行事件。
+  // StreamEvents opens a server stream for live execution events.
   rpc StreamEvents(StreamEventsRequest) returns (stream ExecutionEvent);
 }
 
 message SubmitWorkflowRequest {
-  string workflow_yaml = 1; // 原始 YAML 工作流定义
+  string workflow_yaml = 1; // Original YAML workflow definition.
 }
 
 message SubmitWorkflowResponse {
@@ -103,6 +102,8 @@ message TaskAttemptEntry {
   int64 created_at_unix = 10;
   int64 started_at_unix = 11;
   int64 finished_at_unix = 12;
+  int64 recovered_at_unix = 13;
+  string recovery_reason = 14;
 }
 
 message ListTaskAttemptsResponse {
@@ -146,6 +147,6 @@ message ExecutionEvent {
   string kind = 2;
   string content = 3;
   string tool_call = 4;
-  int64 timestamp_unix = 5; // Unix 秒级时间戳
+  int64 timestamp_unix = 5; // Unix timestamp in seconds.
   string attempt_id = 6;
 }

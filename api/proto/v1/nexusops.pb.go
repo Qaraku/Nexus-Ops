@@ -73,7 +73,7 @@ func (TaskLogDirection) EnumDescriptor() ([]byte, []int) {
 
 type SubmitWorkflowRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkflowYaml  string                 `protobuf:"bytes,1,opt,name=workflow_yaml,json=workflowYaml,proto3" json:"workflow_yaml,omitempty"` // 原始 YAML 工作流定义
+	WorkflowYaml  string                 `protobuf:"bytes,1,opt,name=workflow_yaml,json=workflowYaml,proto3" json:"workflow_yaml,omitempty"` // Original YAML workflow definition.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -692,21 +692,23 @@ func (x *ListTaskAttemptsRequest) GetTaskId() string {
 }
 
 type TaskAttemptEntry struct {
-	state          protoimpl.MessageState `protogen:"open.v1"`
-	AttemptId      string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
-	AttemptNumber  uint32                 `protobuf:"varint,2,opt,name=attempt_number,json=attemptNumber,proto3" json:"attempt_number,omitempty"`
-	Status         string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
-	FailureKind    string                 `protobuf:"bytes,4,opt,name=failure_kind,json=failureKind,proto3" json:"failure_kind,omitempty"`
-	ErrorSummary   string                 `protobuf:"bytes,5,opt,name=error_summary,json=errorSummary,proto3" json:"error_summary,omitempty"`
-	Output         string                 `protobuf:"bytes,6,opt,name=output,proto3" json:"output,omitempty"`
-	ExitCode       int32                  `protobuf:"varint,7,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
-	HasExitCode    bool                   `protobuf:"varint,8,opt,name=has_exit_code,json=hasExitCode,proto3" json:"has_exit_code,omitempty"`
-	ExitSignal     string                 `protobuf:"bytes,9,opt,name=exit_signal,json=exitSignal,proto3" json:"exit_signal,omitempty"`
-	CreatedAtUnix  int64                  `protobuf:"varint,10,opt,name=created_at_unix,json=createdAtUnix,proto3" json:"created_at_unix,omitempty"`
-	StartedAtUnix  int64                  `protobuf:"varint,11,opt,name=started_at_unix,json=startedAtUnix,proto3" json:"started_at_unix,omitempty"`
-	FinishedAtUnix int64                  `protobuf:"varint,12,opt,name=finished_at_unix,json=finishedAtUnix,proto3" json:"finished_at_unix,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	AttemptId       string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
+	AttemptNumber   uint32                 `protobuf:"varint,2,opt,name=attempt_number,json=attemptNumber,proto3" json:"attempt_number,omitempty"`
+	Status          string                 `protobuf:"bytes,3,opt,name=status,proto3" json:"status,omitempty"`
+	FailureKind     string                 `protobuf:"bytes,4,opt,name=failure_kind,json=failureKind,proto3" json:"failure_kind,omitempty"`
+	ErrorSummary    string                 `protobuf:"bytes,5,opt,name=error_summary,json=errorSummary,proto3" json:"error_summary,omitempty"`
+	Output          string                 `protobuf:"bytes,6,opt,name=output,proto3" json:"output,omitempty"`
+	ExitCode        int32                  `protobuf:"varint,7,opt,name=exit_code,json=exitCode,proto3" json:"exit_code,omitempty"`
+	HasExitCode     bool                   `protobuf:"varint,8,opt,name=has_exit_code,json=hasExitCode,proto3" json:"has_exit_code,omitempty"`
+	ExitSignal      string                 `protobuf:"bytes,9,opt,name=exit_signal,json=exitSignal,proto3" json:"exit_signal,omitempty"`
+	CreatedAtUnix   int64                  `protobuf:"varint,10,opt,name=created_at_unix,json=createdAtUnix,proto3" json:"created_at_unix,omitempty"`
+	StartedAtUnix   int64                  `protobuf:"varint,11,opt,name=started_at_unix,json=startedAtUnix,proto3" json:"started_at_unix,omitempty"`
+	FinishedAtUnix  int64                  `protobuf:"varint,12,opt,name=finished_at_unix,json=finishedAtUnix,proto3" json:"finished_at_unix,omitempty"`
+	RecoveredAtUnix int64                  `protobuf:"varint,13,opt,name=recovered_at_unix,json=recoveredAtUnix,proto3" json:"recovered_at_unix,omitempty"`
+	RecoveryReason  string                 `protobuf:"bytes,14,opt,name=recovery_reason,json=recoveryReason,proto3" json:"recovery_reason,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *TaskAttemptEntry) Reset() {
@@ -821,6 +823,20 @@ func (x *TaskAttemptEntry) GetFinishedAtUnix() int64 {
 		return x.FinishedAtUnix
 	}
 	return 0
+}
+
+func (x *TaskAttemptEntry) GetRecoveredAtUnix() int64 {
+	if x != nil {
+		return x.RecoveredAtUnix
+	}
+	return 0
+}
+
+func (x *TaskAttemptEntry) GetRecoveryReason() string {
+	if x != nil {
+		return x.RecoveryReason
+	}
+	return ""
 }
 
 type ListTaskAttemptsResponse struct {
@@ -1121,7 +1137,7 @@ type ExecutionEvent struct {
 	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
 	Content       string                 `protobuf:"bytes,3,opt,name=content,proto3" json:"content,omitempty"`
 	ToolCall      string                 `protobuf:"bytes,4,opt,name=tool_call,json=toolCall,proto3" json:"tool_call,omitempty"`
-	TimestampUnix int64                  `protobuf:"varint,5,opt,name=timestamp_unix,json=timestampUnix,proto3" json:"timestamp_unix,omitempty"` // Unix 秒级时间戳
+	TimestampUnix int64                  `protobuf:"varint,5,opt,name=timestamp_unix,json=timestampUnix,proto3" json:"timestamp_unix,omitempty"` // Unix timestamp in seconds.
 	AttemptId     string                 `protobuf:"bytes,6,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1250,7 +1266,7 @@ const file_api_proto_nexusops_proto_rawDesc = "" +
 	"\x17ListTaskAttemptsRequest\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12\x17\n" +
-	"\atask_id\x18\x02 \x01(\tR\x06taskId\"\xac\x03\n" +
+	"\atask_id\x18\x02 \x01(\tR\x06taskId\"\x81\x04\n" +
 	"\x10TaskAttemptEntry\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12%\n" +
@@ -1266,7 +1282,9 @@ const file_api_proto_nexusops_proto_rawDesc = "" +
 	"\x0fcreated_at_unix\x18\n" +
 	" \x01(\x03R\rcreatedAtUnix\x12&\n" +
 	"\x0fstarted_at_unix\x18\v \x01(\x03R\rstartedAtUnix\x12(\n" +
-	"\x10finished_at_unix\x18\f \x01(\x03R\x0efinishedAtUnix\"U\n" +
+	"\x10finished_at_unix\x18\f \x01(\x03R\x0efinishedAtUnix\x12*\n" +
+	"\x11recovered_at_unix\x18\r \x01(\x03R\x0frecoveredAtUnix\x12'\n" +
+	"\x0frecovery_reason\x18\x0e \x01(\tR\x0erecoveryReason\"U\n" +
 	"\x18ListTaskAttemptsResponse\x129\n" +
 	"\battempts\x18\x01 \x03(\v2\x1d.nexusops.v1.TaskAttemptEntryR\battempts\"\xa6\x01\n" +
 	"\x1aListTaskAttemptLogsRequest\x12\x1d\n" +

@@ -112,11 +112,116 @@ func (c *Client) WorkflowStatus(ctx context.Context, workflowID string) (*Status
 	}, nil
 }
 
+// ListTaskAttempts returns the immutable execution history for one task.
+func (c *Client) ListTaskAttempts(ctx context.Context, workflowID, taskID string) ([]AttemptEntry, error) {
+	resp, err := c.engine.ListTaskAttempts(ctx, &pb.ListTaskAttemptsRequest{
+		WorkflowId: workflowID,
+		TaskId:     taskID,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list task attempts: %w", err)
+	}
+
+	attempts := make([]AttemptEntry, 0, len(resp.GetAttempts()))
+	for _, item := range resp.GetAttempts() {
+		attempt := AttemptEntry{
+			AttemptID:      item.GetAttemptId(),
+			AttemptNumber:  item.GetAttemptNumber(),
+			Status:         item.GetStatus(),
+			FailureKind:    item.GetFailureKind(),
+			ErrorSummary:   item.GetErrorSummary(),
+			Output:         item.GetOutput(),
+			ExitSignal:     item.GetExitSignal(),
+			CreatedAt:      unixTime(item.GetCreatedAtUnix()),
+			StartedAt:      unixTime(item.GetStartedAtUnix()),
+			FinishedAt:     unixTime(item.GetFinishedAtUnix()),
+			RecoveredAt:    unixTime(item.GetRecoveredAtUnix()),
+			RecoveryReason: item.GetRecoveryReason(),
+		}
+		if item.GetHasExitCode() {
+			code := int(item.GetExitCode())
+			attempt.ExitCode = &code
+		}
+		attempts = append(attempts, attempt)
+	}
+	return attempts, nil
+}
+
+// ListTaskAttemptLogs returns one bounded page of persisted logs.
+func (c *Client) ListTaskAttemptLogs(ctx context.Context, attemptID string, limit int32, forward bool, cursor string) (AttemptLogPage, error) {
+	direction := pb.TaskLogDirection_TASK_LOG_DIRECTION_BACKWARD
+	if forward {
+		direction = pb.TaskLogDirection_TASK_LOG_DIRECTION_FORWARD
+	}
+	resp, err := c.engine.ListTaskAttemptLogs(ctx, &pb.ListTaskAttemptLogsRequest{
+		AttemptId: attemptID,
+		Limit:     limit,
+		Direction: direction,
+		Cursor:    cursor,
+	})
+	if err != nil {
+		return AttemptLogPage{}, fmt.Errorf("list task attempt logs: %w", err)
+	}
+
+	logs := make([]AttemptLogEntry, 0, len(resp.GetLogs()))
+	for _, item := range resp.GetLogs() {
+		logs = append(logs, AttemptLogEntry{
+			ID:         item.GetId(),
+			TaskID:     item.GetTaskId(),
+			Kind:       item.GetKind(),
+			Content:    item.GetContent(),
+			ToolCall:   item.GetToolCall(),
+			OccurredAt: unixTime(item.GetOccurredAtUnix()),
+		})
+	}
+	return AttemptLogPage{Logs: logs, NextCursor: resp.GetNextCursor()}, nil
+}
+
 // StatusResult 表示解析后的工作流状态结果。
 type StatusResult struct {
 	WorkflowID string
 	Status     string
 	Tasks      []TaskEntry
+}
+
+// AttemptEntry is the CLI view of one immutable task execution.
+type AttemptEntry struct {
+	AttemptID      string
+	AttemptNumber  uint32
+	Status         string
+	FailureKind    string
+	ErrorSummary   string
+	Output         string
+	ExitCode       *int
+	ExitSignal     string
+	CreatedAt      time.Time
+	StartedAt      time.Time
+	FinishedAt     time.Time
+	RecoveredAt    time.Time
+	RecoveryReason string
+}
+
+// AttemptLogEntry is one persisted execution event shown by the CLI.
+type AttemptLogEntry struct {
+	ID         uint64
+	TaskID     string
+	Kind       string
+	Content    string
+	ToolCall   string
+	OccurredAt time.Time
+}
+
+// AttemptLogPage contains one persisted log page and its continuation cursor.
+type AttemptLogPage struct {
+	Logs       []AttemptLogEntry
+	NextCursor string
+}
+
+func unixTime(value int64) time.Time {
+	if value == 0 {
+		return time.Time{}
+	}
+	return time.Unix(value, 0).UTC()
 }
 
 // StreamEvents 打开服务端流并逐条回调 handler 处理事件。

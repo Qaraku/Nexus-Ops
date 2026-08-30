@@ -7,6 +7,8 @@
 //	nexus-cli workflow submit <file.yaml>
 //	nexus-cli workflow list [--limit N]
 //	nexus-cli workflow status <id>
+//	nexus-cli workflow attempts <workflow-id> <task-id>
+//	nexus-cli workflow logs <attempt-id> [--cursor CURSOR]
 //	nexus-cli workflow stream <id>
 package main
 
@@ -62,6 +64,8 @@ func workflowCmd() *cobra.Command {
 	cmd.AddCommand(submitCmd())
 	cmd.AddCommand(listCmd())
 	cmd.AddCommand(statusCmd())
+	cmd.AddCommand(attemptsCmd())
+	cmd.AddCommand(logsCmd())
 	cmd.AddCommand(streamCmd())
 	return cmd
 }
@@ -166,6 +170,68 @@ func statusCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&rawOutput, "raw", false, "Show full task output/error without truncation")
+	return cmd
+}
+
+func attemptsCmd() *cobra.Command {
+	var rawOutput bool
+
+	cmd := &cobra.Command{
+		Use:   "attempts <workflow-id> <task-id>",
+		Short: "Show immutable execution history for a task",
+		Args:  cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f := ncli.NewFormatter(os.Stdout, noColor)
+			client, err := ncli.Dial(serverAddr)
+			if err != nil {
+				f.Error(fmt.Sprintf("Connection failed: %v", err))
+				return err
+			}
+			defer client.Close()
+
+			attempts, err := client.ListTaskAttempts(cmd.Context(), args[0], args[1])
+			if err != nil {
+				f.Error(fmt.Sprintf("List attempts failed: %v", err))
+				return err
+			}
+			f.TaskAttempts(args[0], args[1], attempts, rawOutput)
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&rawOutput, "raw", false, "Show full attempt output and errors")
+	return cmd
+}
+
+func logsCmd() *cobra.Command {
+	var limit int32
+	var forward bool
+	var cursor string
+
+	cmd := &cobra.Command{
+		Use:   "logs <attempt-id>",
+		Short: "Show persisted logs for one attempt",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f := ncli.NewFormatter(os.Stdout, noColor)
+			client, err := ncli.Dial(serverAddr)
+			if err != nil {
+				f.Error(fmt.Sprintf("Connection failed: %v", err))
+				return err
+			}
+			defer client.Close()
+
+			page, err := client.ListTaskAttemptLogs(cmd.Context(), args[0], limit, forward, cursor)
+			if err != nil {
+				f.Error(fmt.Sprintf("List attempt logs failed: %v", err))
+				return err
+			}
+			f.TaskAttemptLogs(args[0], page)
+			return nil
+		},
+	}
+	cmd.Flags().Int32Var(&limit, "limit", 50, "Maximum persisted logs to return")
+	cmd.Flags().BoolVar(&forward, "forward", false, "Read from the oldest log instead of the newest")
+	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from a cursor returned by a previous page")
 	return cmd
 }
 
