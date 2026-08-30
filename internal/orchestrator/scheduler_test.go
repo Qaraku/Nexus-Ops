@@ -273,7 +273,7 @@ tasks:
 }
 
 func TestParseWorkflowRejectsUnsafeRetryPolicy(t *testing.T) {
-	workflow := []byte(`name: unsafe-retry
+	abandoned := []byte(`name: abandoned-retry
 tasks:
   - id: task
     script: "false"
@@ -282,9 +282,13 @@ tasks:
       initial_backoff: "1ms"
       max_backoff: "1ms"
       multiplier: 1
-      retry_on: [LOST]
+      retry_on: [ABANDONED]
 `)
-	if _, err := ParseWorkflow(workflow); err == nil {
+	if _, err := ParseWorkflow(abandoned); err != nil {
+		t.Fatalf("ParseWorkflow() rejected ABANDONED as an automatic retry failure: %v", err)
+	}
+	unsafe := []byte(strings.Replace(string(abandoned), "ABANDONED", "LOST", 1))
+	if _, err := ParseWorkflow(unsafe); err == nil {
 		t.Fatal("ParseWorkflow() accepted LOST as an automatic retry failure")
 	}
 }

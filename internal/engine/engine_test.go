@@ -666,7 +666,52 @@ func TestEngine_TaskAttemptClassifiesStartFailureAndTimeout(t *testing.T) {
 	}
 }
 
-func TestEngine_RecoveryAbandonsPreparedAttemptWithoutExecutingScript(t *testing.T) {
+func TestEngine_RecoveryRetriesExplicitlyAllowedAbandonedAttempt(t *testing.T) {
+	store := inmemory.New()
+	marker := filepath.Join(t.TempDir(), "abandoned-retry-side-effect")
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	id := "wf-abandoned-retry-recovery"
+	seedRecoverableWorkflow(t, eng1, id, abandonedRetryWorkflow("printf 'run\\n' >> "+shellQuote(marker), 2, "100ms"), true)
+	if err := eng1.prepareTaskAttempt(context.Background(), id, "task"); err != nil {
+		t.Fatalf("prepareTaskAttempt() error: %v", err)
+	}
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	snapshot, err := eng2.GetWorkflowSnapshot(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetWorkflowSnapshot() error: %v", err)
+	}
+	if len(snapshot.Tasks) != 1 || snapshot.Tasks[0].Status != types.TaskWaitingRetry ||
+		snapshot.Tasks[0].NextRunAt == nil || snapshot.Tasks[0].NextAttemptNumber != 2 ||
+		snapshot.Tasks[0].RetryFailureKind != types.TaskFailureAbandoned || snapshot.Tasks[0].RetryDelay != 100*time.Millisecond {
+		t.Fatalf("recovered retry task = %+v", snapshot.Tasks)
+	}
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptAbandoned || attempts[0].FailureKind != types.TaskFailureAbandoned || attempts[0].RecoveredAt == nil {
+		t.Fatalf("abandoned attempt recovery = %+v", attempts)
+	}
+
+	final := waitForWorkflowStatus(t, eng2, id, types.WorkflowSucceeded)
+	if final.Tasks[0].Status != types.TaskSucceeded {
+		t.Fatalf("recovered retry final task = %+v", final.Tasks[0])
+	}
+	attempts, err = store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() after retry error: %v", err)
+	}
+	if len(attempts) != 2 || attempts[0].Status != types.TaskAttemptAbandoned || attempts[1].Status != types.TaskAttemptSucceeded || attempts[1].AttemptNumber != 2 {
+		t.Fatalf("abandoned retry attempts = %+v", attempts)
+	}
+	if got := countFileLines(t, marker); got != 1 {
+		t.Fatalf("recovered retry executions = %d, want 1", got)
+	}
+}
+
+func TestEngine_RecoveryFailsUnconfiguredAbandonedAttempt(t *testing.T) {
 	store := inmemory.New()
 	marker := filepath.Join(t.TempDir(), "prepared-recovery-side-effect")
 	eng1 := NewWithStore(testCfg, discardedLogger(), store)
@@ -688,6 +733,10 @@ func TestEngine_RecoveryAbandonsPreparedAttemptWithoutExecutingScript(t *testing
 	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptAbandoned || attempts[0].FailureKind != types.TaskFailureAbandoned || attempts[0].RecoveredAt == nil {
 		t.Fatalf("prepared attempt recovery = %+v", attempts)
 	}
+	snapshot, err := eng2.GetWorkflowSnapshot(context.Background(), id)
+	if err != nil || snapshot.Tasks[0].Status != types.TaskFailed || snapshot.Tasks[0].NextRunAt != nil {
+		t.Fatalf("unconfigured abandoned task = %+v, %v", snapshot.Tasks, err)
+	}
 	recoveredAt := *attempts[0].RecoveredAt
 	if err := eng2.Recover(context.Background()); err != nil {
 		t.Fatalf("second Recover() error: %v", err)
@@ -698,12 +747,38 @@ func TestEngine_RecoveryAbandonsPreparedAttemptWithoutExecutingScript(t *testing
 	}
 }
 
+func TestEngine_RecoveryFailsWhenAbandonedAttemptExhaustsBudget(t *testing.T) {
+	store := inmemory.New()
+	marker := filepath.Join(t.TempDir(), "abandoned-exhausted-side-effect")
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	id := "wf-abandoned-exhausted-recovery"
+	seedRecoverableWorkflow(t, eng1, id, abandonedRetryWorkflow("touch "+shellQuote(marker), 1, "1ms"), true)
+	if err := eng1.prepareTaskAttempt(context.Background(), id, "task"); err != nil {
+		t.Fatalf("prepareTaskAttempt() error: %v", err)
+	}
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	snapshot := waitForWorkflowStatus(t, eng2, id, types.WorkflowFailed)
+	if snapshot.Tasks[0].Status != types.TaskFailed || snapshot.Tasks[0].NextRunAt != nil {
+		t.Fatalf("exhausted abandoned task = %+v", snapshot.Tasks[0])
+	}
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptAbandoned {
+		t.Fatalf("exhausted abandoned attempts = %+v", attempts)
+	}
+	assertFileAbsent(t, marker)
+}
+
 func TestEngine_RecoveryMarksRunningAttemptLostWithoutRerun(t *testing.T) {
 	store := inmemory.New()
 	marker := filepath.Join(t.TempDir(), "lost-recovery-side-effect")
 	eng1 := NewWithStore(testCfg, discardedLogger(), store)
 	id := "wf-lost-recovery"
-	seedRecoverableWorkflow(t, eng1, id, markerWorkflow(marker), true)
+	seedRecoverableWorkflow(t, eng1, id, retryWorkflow("touch "+shellQuote(marker), 2, "[EXECUTION_FAILURE]", "[]", "100ms"), true)
 	if err := eng1.prepareTaskAttempt(context.Background(), id, "task"); err != nil {
 		t.Fatalf("prepareTaskAttempt() error: %v", err)
 	}
@@ -733,6 +808,71 @@ func TestEngine_RecoveryMarksRunningAttemptLostWithoutRerun(t *testing.T) {
 	if got := countFileLines(t, marker); got != 1 {
 		t.Fatalf("recovery reran lost task, side effects = %d", got)
 	}
+}
+
+func TestEngine_RecoveryLostAttemptSettlesAbandonedRetryWait(t *testing.T) {
+	store := inmemory.New()
+	abandonedMarker := filepath.Join(t.TempDir(), "mixed-abandoned-side-effect")
+	lostMarker := filepath.Join(t.TempDir(), "mixed-lost-side-effect")
+	workflow := []byte(fmt.Sprintf(`name: mixed-recovery
+tasks:
+  - id: abandoned
+    script: %q
+    retry:
+      max_attempts: 2
+      initial_backoff: "100ms"
+      max_backoff: "100ms"
+      multiplier: 1
+      retry_on: [ABANDONED]
+  - id: lost
+    script: %q
+    retry:
+      max_attempts: 2
+      initial_backoff: "100ms"
+      max_backoff: "100ms"
+      multiplier: 1
+      retry_on: [EXECUTION_FAILURE]
+`, "touch "+shellQuote(abandonedMarker), "touch "+shellQuote(lostMarker)))
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	id := "wf-mixed-recovery"
+	seedRecoverableWorkflow(t, eng1, id, workflow, true)
+	if err := eng1.prepareTaskAttempt(context.Background(), id, "abandoned"); err != nil {
+		t.Fatalf("prepareTaskAttempt(abandoned) error: %v", err)
+	}
+	if err := eng1.prepareTaskAttempt(context.Background(), id, "lost"); err != nil {
+		t.Fatalf("prepareTaskAttempt(lost) error: %v", err)
+	}
+	if err := eng1.startTaskAttempt(context.Background(), id, "lost"); err != nil {
+		t.Fatalf("startTaskAttempt(lost) error: %v", err)
+	}
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	snapshot := waitForWorkflowStatus(t, eng2, id, types.WorkflowFailed)
+	for _, task := range snapshot.Tasks {
+		if task.Status != types.TaskFailed || task.NextRunAt != nil || task.NextAttemptNumber != 0 {
+			t.Fatalf("mixed recovery task retained retry plan = %+v", task)
+		}
+	}
+	abandonedAttempts, err := store.ListTaskAttempts(context.Background(), id, "abandoned")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts(abandoned) error: %v", err)
+	}
+	lostAttempts, err := store.ListTaskAttempts(context.Background(), id, "lost")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts(lost) error: %v", err)
+	}
+	if len(abandonedAttempts) != 1 || abandonedAttempts[0].Status != types.TaskAttemptAbandoned || len(lostAttempts) != 1 || lostAttempts[0].Status != types.TaskAttemptLost {
+		t.Fatalf("mixed recovery attempts: abandoned=%+v lost=%+v", abandonedAttempts, lostAttempts)
+	}
+	time.Sleep(150 * time.Millisecond)
+	abandonedAttempts, _ = store.ListTaskAttempts(context.Background(), id, "abandoned")
+	lostAttempts, _ = store.ListTaskAttempts(context.Background(), id, "lost")
+	if len(abandonedAttempts) != 1 || len(lostAttempts) != 1 {
+		t.Fatalf("mixed recovery created a new attempt: abandoned=%+v lost=%+v", abandonedAttempts, lostAttempts)
+	}
+	assertFileAbsent(t, abandonedMarker)
+	assertFileAbsent(t, lostMarker)
 }
 
 func TestEngine_RecoveryStartsWorkflowWithNoAttempts(t *testing.T) {
@@ -1263,6 +1403,10 @@ tasks:
       retry_on: %s
       retry_exit_codes: %s
 `, script, maxAttempts, backoff, backoff, retryOn, exitCodes))
+}
+
+func abandonedRetryWorkflow(script string, maxAttempts int, backoff string) []byte {
+	return retryWorkflow(script, maxAttempts, "[ABANDONED]", "[]", backoff)
 }
 
 func shellQuote(value string) string {

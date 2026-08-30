@@ -41,18 +41,24 @@ func TestRetryPlanUsesInjectedClockAndRandom(t *testing.T) {
 	}
 }
 
-func TestRetryAllowedRejectsUncertainAndUnconfiguredFailures(t *testing.T) {
+func TestRetryAllowedRequiresExplicitlyConfiguredAbandonedFailure(t *testing.T) {
 	policy := &types.RetryPolicy{MaxAttempts: 3, RetryOn: []types.TaskFailureKind{types.TaskFailureExitNonZero}, RetryExitCodes: []int{7}}
 	attempt := repository.TaskAttempt{AttemptNumber: 1}
 	for _, kind := range []types.TaskFailureKind{
 		types.TaskFailureCancelled,
 		types.TaskFailureLost,
-		types.TaskFailureAbandoned,
 		types.TaskFailureStatePersistence,
 	} {
 		if retryAllowed(policy, attempt, types.TaskResult{FailureKind: kind}) {
 			t.Fatalf("%s must never be retried", kind)
 		}
+	}
+	if retryAllowed(policy, attempt, types.TaskResult{FailureKind: types.TaskFailureAbandoned}) {
+		t.Fatal("ABANDONED must require explicit retry_on configuration")
+	}
+	abandonedPolicy := &types.RetryPolicy{MaxAttempts: 3, RetryOn: []types.TaskFailureKind{types.TaskFailureAbandoned}}
+	if !retryAllowed(abandonedPolicy, attempt, types.TaskResult{FailureKind: types.TaskFailureAbandoned}) {
+		t.Fatal("explicitly configured ABANDONED should be retried")
 	}
 	if retryAllowed(policy, attempt, types.TaskResult{FailureKind: types.TaskFailureExitNonZero, ExitCode: intPtr(8)}) {
 		t.Fatal("unconfigured exit code must not be retried")
