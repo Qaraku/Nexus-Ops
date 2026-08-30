@@ -8,10 +8,14 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
+	"strings"
+	"time"
 
 	pb "github.com/nexus-ops/nexus-ops/api/proto/v1"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
 	"github.com/nexus-ops/nexus-ops/internal/observability"
+	"github.com/nexus-ops/nexus-ops/internal/repository"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -225,25 +229,82 @@ func (h *handler) ListTaskAttempts(ctx context.Context, req *pb.ListTaskAttempts
 	return &pb.ListTaskAttemptsResponse{Attempts: entries}, nil
 }
 
-// ListTaskAttemptLogs returns append-only logs for one attempt, preserving the
-// stdout/stderr source in Step.
+// ListTaskAttemptLogs returns one durable attempt-log page. Unspecified
+// direction starts from the newest records because failure diagnosis usually
+// needs the tail first; each returned page itself remains chronological.
 func (h *handler) ListTaskAttemptLogs(ctx context.Context, req *pb.ListTaskAttemptLogsRequest) (*pb.ListTaskAttemptLogsResponse, error) {
 	h.incGRPC("ListTaskAttemptLogs")
 	if req.GetAttemptId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "attempt_id is required")
 	}
-	logs, err := h.engine.ListTaskAttemptLogs(ctx, req.GetAttemptId(), int(req.GetLimit()))
+
+	direction, err := taskLogDirectionFromProto(req.GetDirection())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	cursor, err := decodeTaskLogCursor(req.GetCursor())
+	if err != nil {
+		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	page, err := h.engine.QueryTaskAttemptLogs(ctx, req.GetAttemptId(), repository.TaskLogQuery{
+		Limit:     int(req.GetLimit()),
+		Direction: direction,
+		Cursor:    cursor,
+	})
 	if err != nil {
 		return nil, status.Errorf(codes.NotFound, "%v", err)
 	}
-	entries := make([]*pb.TaskAttemptLogEntry, 0, len(logs))
-	for _, log := range logs {
+	entries := make([]*pb.TaskAttemptLogEntry, 0, len(page.Logs))
+	for _, log := range page.Logs {
 		entries = append(entries, &pb.TaskAttemptLogEntry{
-			Id: log.ID, TaskId: log.TaskID, Step: log.Step, Content: log.Content,
+			Id: log.ID, TaskId: log.TaskID, Kind: string(log.Kind), Content: log.Content,
 			ToolCall: log.ToolCall, OccurredAtUnix: log.OccurredAt.Unix(),
 		})
 	}
-	return &pb.ListTaskAttemptLogsResponse{Logs: entries}, nil
+	return &pb.ListTaskAttemptLogsResponse{
+		Logs:       entries,
+		NextCursor: encodeTaskLogCursor(page.NextCursor),
+	}, nil
+}
+
+// taskLogDirectionFromProto maps the public protobuf value to the repository query direction.
+func taskLogDirectionFromProto(direction pb.TaskLogDirection) (repository.TaskLogDirection, error) {
+	switch direction {
+	case pb.TaskLogDirection_TASK_LOG_DIRECTION_UNSPECIFIED, pb.TaskLogDirection_TASK_LOG_DIRECTION_BACKWARD:
+		return repository.TaskLogDirectionBackward, nil
+	case pb.TaskLogDirection_TASK_LOG_DIRECTION_FORWARD:
+		return repository.TaskLogDirectionForward, nil
+	default:
+		return "", fmt.Errorf("invalid task log direction %d", direction)
+	}
+}
+
+// encodeTaskLogCursor serializes the repository cursor for the public gRPC API.
+func encodeTaskLogCursor(cursor *repository.TaskLogCursor) string {
+	if cursor == nil {
+		return ""
+	}
+	return strconv.FormatInt(cursor.OccurredAt.UnixNano(), 10) + ":" + strconv.FormatUint(cursor.ID, 10)
+}
+
+// decodeTaskLogCursor parses the public cursor back into the repository query position.
+func decodeTaskLogCursor(raw string) (*repository.TaskLogCursor, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	separator := strings.LastIndexByte(raw, ':')
+	if separator <= 0 || separator == len(raw)-1 {
+		return nil, errors.New("invalid task log cursor")
+	}
+	nanos, err := strconv.ParseInt(raw[:separator], 10, 64)
+	if err != nil {
+		return nil, errors.New("invalid task log cursor timestamp")
+	}
+	id, err := strconv.ParseUint(raw[separator+1:], 10, 64)
+	if err != nil {
+		return nil, errors.New("invalid task log cursor id")
+	}
+	return &repository.TaskLogCursor{OccurredAt: time.Unix(0, nanos).UTC(), ID: id}, nil
 }
 
 // StreamEvents 建立服务端流连接，持续推送指定工作流的实时执行事件。
@@ -265,7 +326,7 @@ func (h *handler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.ServerSt
 		pbEvent := &pb.ExecutionEvent{
 			TaskId:        ev.TaskID,
 			AttemptId:     ev.AttemptID,
-			Step:          ev.Step,
+			Kind:          string(ev.Kind),
 			Content:       ev.Content,
 			ToolCall:      ev.ToolCall,
 			TimestampUnix: ev.Timestamp.Unix(),

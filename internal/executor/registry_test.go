@@ -12,7 +12,7 @@ type registryStubExecutor struct {
 	id string
 }
 
-func (e *registryStubExecutor) Execute(context.Context, orchestrator.TaskDef, chan<- types.ExecutionEvent) types.TaskResult {
+func (e *registryStubExecutor) Execute(context.Context, orchestrator.TaskDef, orchestrator.ExecutionContext, chan<- types.ExecutionEvent) types.TaskResult {
 	return types.TaskResult{ExecutorID: e.id, Success: true}
 }
 
@@ -40,7 +40,7 @@ func TestRegistryRegisterResolveAndCreate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Create() error: %v", err)
 	}
-	result := exec.Execute(context.Background(), task, nil)
+	result := exec.Execute(context.Background(), task, orchestrator.ExecutionContext{}, nil)
 	if result.ExecutorID != "task-1" {
 		t.Fatalf("ExecutorID = %q, want task-1", result.ExecutorID)
 	}

@@ -128,7 +128,7 @@ func (h *testHandler) StreamEvents(req *pb.StreamEventsRequest, stream grpc.Serv
 		if err := stream.Send(&pb.ExecutionEvent{
 			TaskId:        ev.TaskID,
 			AttemptId:     ev.AttemptID,
-			Step:          ev.Step,
+			Kind:          string(ev.Kind),
 			Content:       ev.Content,
 			ToolCall:      ev.ToolCall,
 			TimestampUnix: ev.Timestamp.Unix(),
@@ -240,7 +240,7 @@ tasks:
 		if ev.GetAttemptId() == "" {
 			t.Error("event has empty attempt_id")
 		}
-		if ev.GetStep() == "" {
+		if ev.GetKind() == "" {
 			t.Error("event has empty step")
 		}
 		if ev.GetContent() == "" {

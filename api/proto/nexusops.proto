@@ -109,15 +109,24 @@ message ListTaskAttemptsResponse {
   repeated TaskAttemptEntry attempts = 1;
 }
 
+// Query direction for attempt logs. UNSPECIFIED defaults to BACKWARD.
+enum TaskLogDirection {
+  TASK_LOG_DIRECTION_UNSPECIFIED = 0;
+  TASK_LOG_DIRECTION_FORWARD = 1;
+  TASK_LOG_DIRECTION_BACKWARD = 2;
+}
+
 message ListTaskAttemptLogsRequest {
   string attempt_id = 1;
   int32 limit = 2;
+  TaskLogDirection direction = 3;
+  string cursor = 4;
 }
 
 message TaskAttemptLogEntry {
   uint64 id = 1;
   string task_id = 2;
-  string step = 3;
+  string kind = 3;
   string content = 4;
   string tool_call = 5;
   int64 occurred_at_unix = 6;
@@ -125,6 +134,7 @@ message TaskAttemptLogEntry {
 
 message ListTaskAttemptLogsResponse {
   repeated TaskAttemptLogEntry logs = 1;
+  string next_cursor = 2;
 }
 
 message StreamEventsRequest {
@@ -133,7 +143,7 @@ message StreamEventsRequest {
 
 message ExecutionEvent {
   string task_id = 1;
-  string step = 2;
+  string kind = 2;
   string content = 3;
   string tool_call = 4;
   int64 timestamp_unix = 5; // Unix 秒级时间戳

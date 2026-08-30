@@ -97,11 +97,38 @@ type TaskLog struct {
 	WorkflowID string
 	TaskID     string
 	AttemptID  string
-	Step       string
+	Kind       types.ExecutionEventKind
 	Content    string
 	ToolCall   string
 	OccurredAt time.Time
 	CreatedAt  time.Time
+}
+
+// TaskLogDirection selects logs before or after the cursor.
+type TaskLogDirection string
+
+const (
+	TaskLogDirectionForward  TaskLogDirection = "forward"
+	TaskLogDirectionBackward TaskLogDirection = "backward"
+)
+
+// TaskLogCursor marks one exact position in the (OccurredAt, ID) log order.
+type TaskLogCursor struct {
+	OccurredAt time.Time
+	ID         uint64
+}
+
+// TaskLogQuery contains the parameters for one bounded log query.
+type TaskLogQuery struct {
+	Limit     int
+	Direction TaskLogDirection
+	Cursor    *TaskLogCursor
+}
+
+// TaskLogPage contains one result page and the cursor for the next query.
+type TaskLogPage struct {
+	Logs       []TaskLog
+	NextCursor *TaskLogCursor
 }
 
 // WorkflowSnapshot 组合工作流主状态与任务列表，供状态查询接口使用。

@@ -75,7 +75,7 @@ func TestSchedulersShareGlobalTaskLimit(t *testing.T) {
 		t.Fatalf("NewTaskSlotLimiter() error: %v", err)
 	}
 	var current, peak atomic.Int64
-	execFn := func(ctx context.Context, task TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+	execFn := func(ctx context.Context, task TaskDef, _ ExecutionContext, _ chan<- types.ExecutionEvent) types.TaskResult {
 		running := current.Add(1)
 		for {
 			observed := peak.Load()

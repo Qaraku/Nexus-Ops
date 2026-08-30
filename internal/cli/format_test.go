@@ -26,7 +26,7 @@ func TestRenderEvent_AllSteps(t *testing.T) {
 	for _, step := range steps {
 		ev := EventData{
 			TaskID:    "task-1",
-			Step:      step,
+			Kind:      step,
 			Content:   "test content for " + step,
 			Timestamp: time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC),
 		}
@@ -49,7 +49,7 @@ func TestRenderEvent_ToolCall(t *testing.T) {
 
 	ev := EventData{
 		TaskID:    "task-2",
-		Step:      "tool",
+		Kind:      "tool",
 		Content:   "executing shell",
 		ToolCall:  "shell",
 		Timestamp: time.Now(),
@@ -63,7 +63,7 @@ func TestRenderEvent_ToolCall(t *testing.T) {
 func TestRenderEvent_IncludesAttemptIDWhenPresent(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, true)
-	result := f.RenderEvent(EventData{TaskID: "task-2", AttemptID: "att-4", Step: "start", Content: "run", Timestamp: time.Now()})
+	result := f.RenderEvent(EventData{TaskID: "task-2", AttemptID: "att-4", Kind: "start", Content: "run", Timestamp: time.Now()})
 	if !strings.Contains(result, "attempt att-4") {
 		t.Fatalf("rendered event %q does not identify its attempt", result)
 	}
@@ -76,7 +76,7 @@ func TestRenderEvent_LongContent(t *testing.T) {
 	longContent := strings.Repeat("x", 500)
 	ev := EventData{
 		TaskID:    "task-3",
-		Step:      "finish",
+		Kind:      "finish",
 		Content:   longContent,
 		Timestamp: time.Now(),
 	}
@@ -95,7 +95,7 @@ func TestRenderEvent_NoColor(t *testing.T) {
 
 	ev := EventData{
 		TaskID:    "task-4",
-		Step:      "start",
+		Kind:      "start",
 		Content:   "thinking",
 		Timestamp: time.Now(),
 	}
@@ -297,7 +297,7 @@ func TestRenderEvent_UnknownStep(t *testing.T) {
 	f := NewFormatter(&buf, false)
 	ev := EventData{
 		TaskID:    "task-5",
-		Step:      "custom_step",
+		Kind:      "custom_step",
 		Content:   "custom action",
 		Timestamp: time.Now(),
 	}

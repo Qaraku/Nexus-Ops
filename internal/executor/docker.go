@@ -62,37 +62,41 @@ func NewDocker(id string, config DockerConfig, logger *slog.Logger) *DockerExecu
 // Execute runs `docker run` and preserves the CmdExecutor contract: separate
 // stdout/stderr events, process wait, structured failure kinds and bounded
 // cleanup on context cancellation.
-func (e *DockerExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+func (e *DockerExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, execution orchestrator.ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 	started := time.Now()
+	failBeforeStart := func(message string, kind types.TaskFailureKind) types.TaskResult {
+		emitExecutionEvent(events, task.ID, execution.AttemptID, "error", message)
+		return dockerFailure(e.id, started, task.ID, "", message, kind)
+	}
 	if err := ctx.Err(); err != nil {
-		return dockerFailure(e.id, started, task.ID, "", err.Error(), failureKindForContext(err))
+		return failBeforeStart(err.Error(), failureKindForContext(err))
 	}
 	if strings.TrimSpace(task.Script) == "" {
-		return dockerFailure(e.id, started, task.ID, "", "executor: task.Script is required", types.TaskFailureStart)
+		return failBeforeStart("executor: task.Script is required", types.TaskFailureStart)
 	}
-	args, containerName, err := e.runArgs(task)
+	args, containerName, err := e.runArgs(task, execution)
 	if err != nil {
-		return dockerFailure(e.id, started, task.ID, "", err.Error(), types.TaskFailureStart)
+		return failBeforeStart(err.Error(), types.TaskFailureStart)
 	}
 
 	cmd := exec.Command(e.config.Binary, args...)
-	cmd.Env = append(os.Environ(), executionIdentityEnv(task)...)
+	cmd.Env = append(os.Environ(), executionIdentityEnv(task.ID, execution)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return dockerFailure(e.id, started, task.ID, "", fmt.Sprintf("docker stdout pipe: %v", err), types.TaskFailureStart)
+		return failBeforeStart(fmt.Sprintf("docker stdout pipe: %v", err), types.TaskFailureStart)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return dockerFailure(e.id, started, task.ID, "", fmt.Sprintf("docker stderr pipe: %v", err), types.TaskFailureStart)
+		return failBeforeStart(fmt.Sprintf("docker stderr pipe: %v", err), types.TaskFailureStart)
 	}
 	if err := cmd.Start(); err != nil {
-		return dockerFailure(e.id, started, task.ID, "", fmt.Sprintf("docker start: %v", err), types.TaskFailureStart)
+		return failBeforeStart(fmt.Sprintf("docker start: %v", err), types.TaskFailureStart)
 	}
 	processStartedAt := time.Now().UTC()
 	pgid := cmd.Process.Pid
 	e.logger.Info("container started", "task", task.ID, "container", containerName, "image", task.Image)
-	emitExecutionEvent(events, task.ID, task.AttemptID, "start", "docker run "+containerName)
+	emitExecutionEvent(events, task.ID, execution.AttemptID, "start", "docker run "+containerName)
 
 	var (
 		mu              sync.Mutex
@@ -101,14 +105,14 @@ func (e *DockerExecutor) Execute(ctx context.Context, task orchestrator.TaskDef,
 		wg              sync.WaitGroup
 	)
 	wg.Add(2)
-	readPipe := func(reader io.ReadCloser, stream string, capture bool) {
+	readPipe := func(reader io.ReadCloser, stream types.ExecutionEventKind, capture bool) {
 		defer wg.Done()
 		defer reader.Close()
 		scanner := bufio.NewScanner(reader)
 		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for scanner.Scan() {
 			line := scanner.Text()
-			emitExecutionEvent(events, task.ID, task.AttemptID, stream, line)
+			emitExecutionEvent(events, task.ID, execution.AttemptID, stream, line)
 			if capture {
 				mu.Lock()
 				if appendBoundedOutput(&outBuf, e.captureLimit(), line+"\n") {
@@ -135,7 +139,7 @@ func (e *DockerExecutor) Execute(ctx context.Context, task orchestrator.TaskDef,
 		}
 		<-processDone
 		wg.Wait()
-		emitExecutionEvent(events, task.ID, task.AttemptID, "error", "cancelled: "+ctx.Err().Error())
+		emitExecutionEvent(events, task.ID, execution.AttemptID, "error", "cancelled: "+ctx.Err().Error())
 		result := dockerFailure(e.id, started, task.ID, capturedOutput(outBuf.String(), outputTruncated, e.captureLimit()), ctx.Err().Error(), failureKindForContext(ctx.Err()))
 		result.ExitSignal = syscall.SIGKILL.String()
 		return withStartedAt(result, processStartedAt)
@@ -143,11 +147,11 @@ func (e *DockerExecutor) Execute(ctx context.Context, task orchestrator.TaskDef,
 	case waitErr := <-processDone:
 		wg.Wait()
 		if waitErr == nil {
-			emitExecutionEvent(events, task.ID, task.AttemptID, "finish", "exit 0")
+			emitExecutionEvent(events, task.ID, execution.AttemptID, "finish", "exit 0")
 			return withStartedAt(dockerResult(e.id, started, task.ID, true, capturedOutput(outBuf.String(), outputTruncated, e.captureLimit()), ""), processStartedAt)
 		}
 
-		emitExecutionEvent(events, task.ID, task.AttemptID, "error", waitErr.Error())
+		emitExecutionEvent(events, task.ID, execution.AttemptID, "error", waitErr.Error())
 		result := dockerFailure(e.id, started, task.ID, capturedOutput(outBuf.String(), outputTruncated, e.captureLimit()), waitErr.Error(), types.TaskFailureExecution)
 		var exitErr *exec.ExitError
 		if errors.As(waitErr, &exitErr) {
@@ -171,7 +175,7 @@ func (e *DockerExecutor) Execute(ctx context.Context, task orchestrator.TaskDef,
 	}
 }
 
-func (e *DockerExecutor) runArgs(task orchestrator.TaskDef) ([]string, string, error) {
+func (e *DockerExecutor) runArgs(task orchestrator.TaskDef, execution orchestrator.ExecutionContext) ([]string, string, error) {
 	if strings.TrimSpace(e.config.Binary) == "" {
 		return nil, "", errors.New("executor: Docker binary is required")
 	}
@@ -188,7 +192,7 @@ func (e *DockerExecutor) runArgs(task orchestrator.TaskDef) ([]string, string, e
 	if e.config.CPULimit < 0 || e.config.PidsLimit < 0 {
 		return nil, "", errors.New("executor: Docker resource limits must not be negative")
 	}
-	containerName := dockerContainerName(task)
+	containerName := dockerContainerName(task.ID, execution)
 	args := []string{
 		"run", "--rm", "--init", "--name", containerName,
 		"--network", e.config.Network,
@@ -222,7 +226,7 @@ func (e *DockerExecutor) runArgs(task orchestrator.TaskDef) ([]string, string, e
 		}
 		args = append(args, "--mount", mount, "--workdir", e.config.WorkspaceMountPath)
 	}
-	for _, item := range executionIdentityEnv(task) {
+	for _, item := range executionIdentityEnv(task.ID, execution) {
 		args = append(args, "--env", item)
 	}
 	args = append(args, image, "bash", "-c", task.Script)
@@ -239,10 +243,10 @@ func (e *DockerExecutor) stopContainer(containerName string) {
 	}
 }
 
-func dockerContainerName(task orchestrator.TaskDef) string {
-	identity := task.AttemptID
+func dockerContainerName(taskID string, execution orchestrator.ExecutionContext) string {
+	identity := execution.AttemptID
 	if identity == "" {
-		identity = task.WorkflowID + "-" + task.ID + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		identity = execution.WorkflowID + "-" + taskID + "-" + strconv.FormatInt(time.Now().UnixNano(), 10)
 	}
 	var builder strings.Builder
 	builder.WriteString("nexusops-")
@@ -272,11 +276,11 @@ func ValidateDockerImage(image string) bool {
 	return !strings.ContainsAny(image, " \t\r\n")
 }
 
-func executionIdentityEnv(task orchestrator.TaskDef) []string {
+func executionIdentityEnv(taskID string, execution orchestrator.ExecutionContext) []string {
 	return []string{
-		"NEXUSOPS_WORKFLOW_ID=" + task.WorkflowID,
-		"NEXUSOPS_TASK_ID=" + task.ID,
-		"NEXUSOPS_ATTEMPT_ID=" + task.AttemptID,
+		"NEXUSOPS_WORKFLOW_ID=" + execution.WorkflowID,
+		"NEXUSOPS_TASK_ID=" + taskID,
+		"NEXUSOPS_ATTEMPT_ID=" + execution.AttemptID,
 	}
 }
 
@@ -285,16 +289,6 @@ func (e *DockerExecutor) captureLimit() int {
 		return e.config.MaxCapturedOutputBytes
 	}
 	return DefaultMaxCapturedOutputBytes
-}
-
-func emitExecutionEvent(events chan<- types.ExecutionEvent, taskID, attemptID, step, content string) {
-	if events == nil {
-		return
-	}
-	select {
-	case events <- types.ExecutionEvent{TaskID: taskID, AttemptID: attemptID, Step: step, Content: content, Timestamp: time.Now()}:
-	default:
-	}
 }
 
 func dockerResult(executorID string, started time.Time, taskID string, success bool, output, errMsg string) types.TaskResult {

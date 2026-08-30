@@ -175,10 +175,10 @@ func TestListWorkflows(t *testing.T) {
 func TestStreamEvents(t *testing.T) {
 	mock := &mockServer{
 		events: []*pb.ExecutionEvent{
-			{TaskId: "t1", AttemptId: "att-1", Step: "start", Content: "task started", TimestampUnix: time.Now().Unix()},
-			{TaskId: "t1", Step: "tool", Content: "invoke shell", ToolCall: "shell", TimestampUnix: time.Now().Unix()},
-			{TaskId: "t1", Step: "finish", Content: "task finished", TimestampUnix: time.Now().Unix()},
-			{TaskId: "t1", Step: "finish", Content: "workflow done", TimestampUnix: time.Now().Unix()},
+			{TaskId: "t1", AttemptId: "att-1", Kind: "start", Content: "task started", TimestampUnix: time.Now().Unix()},
+			{TaskId: "t1", Kind: "tool", Content: "invoke shell", ToolCall: "shell", TimestampUnix: time.Now().Unix()},
+			{TaskId: "t1", Kind: "finish", Content: "task finished", TimestampUnix: time.Now().Unix()},
+			{TaskId: "t1", Kind: "finish", Content: "workflow done", TimestampUnix: time.Now().Unix()},
 		},
 	}
 
@@ -217,7 +217,7 @@ func TestStreamEvents_ContextCancel(t *testing.T) {
 	for i := range events {
 		events[i] = &pb.ExecutionEvent{
 			TaskId:        "task",
-			Step:          "tool",
+			Kind:          "tool",
 			Content:       "event",
 			TimestampUnix: time.Now().Unix(),
 		}

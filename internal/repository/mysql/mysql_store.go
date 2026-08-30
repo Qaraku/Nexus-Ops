@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -242,13 +243,42 @@ SET
 	updated_at = ?
 WHERE attempt_id = ? AND version = ?`
 
-	queryListTaskAttemptLogs = `
+	queryListTaskAttemptLogsForward = `
 SELECT
 	id, workflow_id, task_id, attempt_id, step, content, tool_call,
 	occurred_at, created_at
 FROM workflow_task_logs
 WHERE attempt_id = ?
 ORDER BY occurred_at ASC, id ASC
+LIMIT ?`
+
+	queryListTaskAttemptLogsForwardAfter = `
+SELECT
+	id, workflow_id, task_id, attempt_id, step, content, tool_call,
+	occurred_at, created_at
+FROM workflow_task_logs
+WHERE attempt_id = ?
+	AND (occurred_at > ? OR (occurred_at = ? AND id > ?))
+ORDER BY occurred_at ASC, id ASC
+LIMIT ?`
+
+	queryListTaskAttemptLogsBackward = `
+SELECT
+	id, workflow_id, task_id, attempt_id, step, content, tool_call,
+	occurred_at, created_at
+FROM workflow_task_logs
+WHERE attempt_id = ?
+ORDER BY occurred_at DESC, id DESC
+LIMIT ?`
+
+	queryListTaskAttemptLogsBackwardBefore = `
+SELECT
+	id, workflow_id, task_id, attempt_id, step, content, tool_call,
+	occurred_at, created_at
+FROM workflow_task_logs
+WHERE attempt_id = ?
+	AND (occurred_at < ? OR (occurred_at = ? AND id < ?))
+ORDER BY occurred_at DESC, id DESC
 LIMIT ?`
 
 	queryListRecoverableWorkflows = `
@@ -651,16 +681,117 @@ func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) 
 }
 
 func (s *Store) ListTaskAttemptLogs(ctx context.Context, attemptID string, limit int) ([]repository.TaskLog, error) {
-	if err := s.ensureOpen(); err != nil {
+	page, err := s.QueryTaskAttemptLogs(ctx, attemptID, repository.TaskLogQuery{
+		Limit:     limit,
+		Direction: repository.TaskLogDirectionForward,
+	})
+	if err != nil {
 		return nil, err
 	}
+	return page.Logs, nil
+}
+
+// QueryTaskAttemptLogs implements repository.Store log pagination for MySQL.
+// It translates direction and cursor into the corresponding ordered SQL query.
+func (s *Store) QueryTaskAttemptLogs(ctx context.Context, attemptID string, query repository.TaskLogQuery) (repository.TaskLogPage, error) {
+	if err := s.ensureOpen(); err != nil {
+		return repository.TaskLogPage{}, err
+	}
 	if attemptID == "" {
-		return nil, errors.New("mysql store: empty attempt id")
+		return repository.TaskLogPage{}, errors.New("mysql store: empty attempt id")
 	}
-	if limit <= 0 {
-		limit = s.defaultTaskLogLimit
+	if query.Limit <= 0 {
+		query.Limit = s.defaultTaskLogLimit
 	}
-	return s.listTaskLogs(ctx, queryListTaskAttemptLogs, attemptID, limit)
+	if query.Direction == "" {
+		query.Direction = repository.TaskLogDirectionBackward
+	}
+	if query.Direction != repository.TaskLogDirectionForward && query.Direction != repository.TaskLogDirectionBackward {
+		return repository.TaskLogPage{}, fmt.Errorf("mysql store: invalid task log direction %q", query.Direction)
+	}
+
+	// Fetch one extra row only to determine whether another page exists.
+	fetchLimit := query.Limit + 1
+	var (
+		sqlQuery string
+		args     []any
+	)
+	if query.Direction == repository.TaskLogDirectionForward {
+		if query.Cursor == nil {
+			sqlQuery = queryListTaskAttemptLogsForward
+			args = []any{attemptID, fetchLimit}
+		} else {
+			sqlQuery = queryListTaskAttemptLogsForwardAfter
+			args = []any{attemptID, query.Cursor.OccurredAt, query.Cursor.OccurredAt, query.Cursor.ID, fetchLimit}
+		}
+	} else if query.Cursor == nil {
+		sqlQuery = queryListTaskAttemptLogsBackward
+		args = []any{attemptID, fetchLimit}
+	} else {
+		sqlQuery = queryListTaskAttemptLogsBackwardBefore
+		args = []any{attemptID, query.Cursor.OccurredAt, query.Cursor.OccurredAt, query.Cursor.ID, fetchLimit}
+	}
+
+	logs, err := s.queryTaskLogs(ctx, sqlQuery, fetchLimit, args...)
+	if err != nil {
+		return repository.TaskLogPage{}, err
+	}
+	hasMore := len(logs) > query.Limit
+	if hasMore {
+		logs = logs[:query.Limit]
+	}
+	if query.Direction == repository.TaskLogDirectionBackward {
+		// SQL reads newest-first; callers always receive each page oldest-first.
+		slices.Reverse(logs)
+	}
+
+	page := repository.TaskLogPage{Logs: logs}
+	if hasMore && len(logs) > 0 {
+		boundary := logs[len(logs)-1]
+		if query.Direction == repository.TaskLogDirectionBackward {
+			boundary = logs[0]
+		}
+		page.NextCursor = &repository.TaskLogCursor{OccurredAt: boundary.OccurredAt, ID: boundary.ID}
+	}
+	return page, nil
+}
+
+// queryTaskLogs executes one selected task-log query and scans rows into repository models.
+func (s *Store) queryTaskLogs(ctx context.Context, query string, capacity int, args ...any) ([]repository.TaskLog, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, fmt.Errorf("mysql store: query task logs: %w", err)
+	}
+	defer rows.Close()
+
+	logs := make([]repository.TaskLog, 0, capacity)
+	for rows.Next() {
+		var (
+			log       repository.TaskLog
+			attemptID sql.NullString
+		)
+		if err := rows.Scan(
+			&log.ID,
+			&log.WorkflowID,
+			&log.TaskID,
+			&attemptID,
+			&log.Kind,
+			&log.Content,
+			&log.ToolCall,
+			&log.OccurredAt,
+			&log.CreatedAt,
+		); err != nil {
+			return nil, fmt.Errorf("mysql store: scan task log: %w", err)
+		}
+		if attemptID.Valid {
+			log.AttemptID = attemptID.String
+		}
+		logs = append(logs, log)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("mysql store: iterate task logs: %w", err)
+	}
+	return logs, nil
 }
 
 func (s *Store) listTaskLogs(ctx context.Context, query, key string, limit int) ([]repository.TaskLog, error) {
@@ -681,7 +812,7 @@ func (s *Store) listTaskLogs(ctx context.Context, query, key string, limit int) 
 			&l.WorkflowID,
 			&l.TaskID,
 			&attemptID,
-			&l.Step,
+			&l.Kind,
 			&l.Content,
 			&l.ToolCall,
 			&l.OccurredAt,
@@ -1154,7 +1285,7 @@ func (s *Store) appendTaskLog(ctx context.Context, exec sqlExecutor, log reposit
 		log.WorkflowID,
 		log.TaskID,
 		nullIfEmpty(log.AttemptID),
-		log.Step,
+		log.Kind,
 		log.Content,
 		log.ToolCall,
 		log.OccurredAt,

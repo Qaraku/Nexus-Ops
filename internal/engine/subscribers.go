@@ -23,8 +23,10 @@ func newSubscriberHub() *subscriberHub {
 	}
 }
 
-// Subscribe returns an event stream for a workflow. Terminal workflows return
-// an already-closed channel because no further execution events can arrive.
+// Subscribe returns a best-effort live event stream for a workflow. Slow
+// subscribers may miss events; durable execution history comes from TaskLog.
+// Terminal workflows return an already-closed channel because no new live
+// execution events can arrive.
 func (e *Engine) Subscribe(workflowID string) (<-chan types.ExecutionEvent, func(), error) {
 	if e.stateStore == nil {
 		return nil, nil, errStateStoreNotConfigured

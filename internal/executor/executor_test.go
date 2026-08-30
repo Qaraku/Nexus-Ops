@@ -19,6 +19,84 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
+func TestExecutionEventDeliveryPolicy(t *testing.T) {
+	events := make(chan types.ExecutionEvent, 1)
+	events <- types.ExecutionEvent{Kind: "occupied"}
+
+	// stdout/stderr are best-effort: a full queue drops them immediately.
+	emitExecutionEvent(events, "task", "att", "stdout", "noisy output")
+	if len(events) != 1 {
+		t.Fatalf("full queue length = %d, want 1 after dropped stdout", len(events))
+	}
+
+	// Lifecycle events are reliable: they wait for queue capacity instead of
+	// silently disappearing behind noisy output.
+	done := make(chan struct{})
+	go func() {
+		emitExecutionEvent(events, "task", "att", "finish", "exit 0")
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		t.Fatal("finish event returned while queue was still full")
+	case <-time.After(10 * time.Millisecond):
+	}
+
+	<-events // release the occupied slot
+	select {
+	case ev := <-events:
+		if ev.Kind != "finish" || ev.AttemptID != "att" {
+			t.Fatalf("reliable lifecycle event = %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("finish event was not delivered after queue capacity became available")
+	}
+	<-done
+}
+
+func TestExecutorsEmitPreLaunchFailureEvents(t *testing.T) {
+	t.Run("cmd", func(t *testing.T) {
+		events := make(chan types.ExecutionEvent, 1)
+		result := New("task", slog.New(slog.NewTextHandler(io.Discard, nil))).Execute(
+			context.Background(),
+			orchestrator.TaskDef{ID: "task"},
+			orchestrator.ExecutionContext{AttemptID: "att-cmd-start"},
+			events,
+		)
+		if result.Success || result.FailureKind != types.TaskFailureStart {
+			t.Fatalf("cmd pre-launch result = %+v", result)
+		}
+		assertErrorEvent(t, events, "att-cmd-start")
+	})
+
+	t.Run("docker", func(t *testing.T) {
+		events := make(chan types.ExecutionEvent, 1)
+		result := NewDocker("task", DockerConfig{Binary: "docker"}, slog.New(slog.NewTextHandler(io.Discard, nil))).Execute(
+			context.Background(),
+			orchestrator.TaskDef{ID: "task", Script: "true", Image: "bash:5.2"},
+			orchestrator.ExecutionContext{AttemptID: "att-docker-start"},
+			events,
+		)
+		if result.Success || result.FailureKind != types.TaskFailureStart {
+			t.Fatalf("docker pre-launch result = %+v", result)
+		}
+		assertErrorEvent(t, events, "att-docker-start")
+	})
+}
+
+func assertErrorEvent(t *testing.T, events <-chan types.ExecutionEvent, attemptID string) {
+	t.Helper()
+	select {
+	case ev := <-events:
+		if ev.Kind != "error" || ev.AttemptID != attemptID || ev.Content == "" {
+			t.Fatalf("pre-launch error event = %+v", ev)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing pre-launch error event")
+	}
+}
+
 func TestCmdExecutor_CancelKillsProcessGroup(t *testing.T) {
 	testCmdExecutorStopsChild(t, func() (context.Context, context.CancelFunc) {
 		return context.WithCancel(context.Background())
@@ -34,9 +112,9 @@ func TestCmdExecutor_TimeoutKillsProcessGroup(t *testing.T) {
 func TestCmdExecutor_ExposesExecutionIdentityEnvironment(t *testing.T) {
 	exec := New("task", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	result := exec.Execute(context.Background(), orchestrator.TaskDef{
-		ID: "task", WorkflowID: "wf-1", AttemptID: "att-2",
+		ID:     "task",
 		Script: "printf '%s/%s/%s' \"$NEXUSOPS_WORKFLOW_ID\" \"$NEXUSOPS_TASK_ID\" \"$NEXUSOPS_ATTEMPT_ID\"",
-	}, make(chan types.ExecutionEvent, 8))
+	}, orchestrator.ExecutionContext{WorkflowID: "wf-1", AttemptID: "att-2"}, make(chan types.ExecutionEvent, 8))
 	if !result.Success || strings.TrimSpace(result.Output) != "wf-1/task/att-2" {
 		t.Fatalf("execution identity output = %q (success=%v, error=%s)", result.Output, result.Success, result.Error)
 	}
@@ -46,9 +124,9 @@ func TestCmdExecutor_BoundsCapturedOutputAndIdentifiesEvents(t *testing.T) {
 	events := make(chan types.ExecutionEvent, 128)
 	exec := NewWithOptions("task", slog.New(slog.NewTextHandler(io.Discard, nil)), Options{MaxCapturedOutputBytes: 32})
 	result := exec.Execute(context.Background(), orchestrator.TaskDef{
-		ID: "task", WorkflowID: "wf-1", AttemptID: "att-3",
+		ID:     "task",
 		Script: "i=0; while [ $i -lt 16 ]; do printf 'line-%02d\\n' \"$i\"; i=$((i+1)); done",
-	}, events)
+	}, orchestrator.ExecutionContext{WorkflowID: "wf-1", AttemptID: "att-3"}, events)
 	if !result.Success {
 		t.Fatalf("Execute() = %+v, want success", result)
 	}
@@ -96,9 +174,8 @@ esac
 		MaxCapturedOutputBytes: 128,
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	result := exec.Execute(context.Background(), orchestrator.TaskDef{
-		ID: "task", WorkflowID: "wf-1", AttemptID: "att-1", Image: "bash:5.2",
-		Script: "printf hello",
-	}, events)
+		ID: "task", Image: "bash:5.2", Script: "printf hello",
+	}, orchestrator.ExecutionContext{WorkflowID: "wf-1", AttemptID: "att-1"}, events)
 	if !result.Success || strings.TrimSpace(result.Output) != "container stdout" {
 		t.Fatalf("Docker Execute() = %+v, want successful stdout result", result)
 	}
@@ -130,8 +207,8 @@ esac
 		if event.AttemptID != "att-1" {
 			t.Fatalf("Docker event %+v has attempt id %q, want att-1", event, event.AttemptID)
 		}
-		seenStdout = seenStdout || event.Step == "stdout" && event.Content == "container stdout"
-		seenStderr = seenStderr || event.Step == "stderr" && event.Content == "container stderr"
+		seenStdout = seenStdout || event.Kind == "stdout" && event.Content == "container stdout"
+		seenStderr = seenStderr || event.Kind == "stderr" && event.Content == "container stderr"
 	}
 	if !seenStdout || !seenStderr {
 		t.Fatalf("events do not retain stdout/stderr separation: stdout=%v stderr=%v", seenStdout, seenStderr)
@@ -147,8 +224,8 @@ esac
 	result := NewDocker("task", DockerConfig{
 		Binary: binary, Network: "none", MaxCapturedOutputBytes: 8,
 	}, slog.New(slog.NewTextHandler(io.Discard, nil))).Execute(context.Background(), orchestrator.TaskDef{
-		ID: "task", AttemptID: "att-output", Image: "bash:5.2", Script: "printf ignored",
-	}, make(chan types.ExecutionEvent, 8))
+		ID: "task", Image: "bash:5.2", Script: "printf ignored",
+	}, orchestrator.ExecutionContext{AttemptID: "att-output"}, make(chan types.ExecutionEvent, 8))
 	if !result.Success {
 		t.Fatalf("Docker Execute() = %+v, want success", result)
 	}
@@ -179,8 +256,8 @@ esac
 	resultCh := make(chan types.TaskResult, 1)
 	go func() {
 		resultCh <- NewDocker("task", DockerConfig{Binary: binary, Network: "none"}, slog.New(slog.NewTextHandler(io.Discard, nil))).Execute(ctx, orchestrator.TaskDef{
-			ID: "task", AttemptID: "att-cancel", Image: "bash:5.2", Script: "sleep 30",
-		}, make(chan types.ExecutionEvent, 8))
+			ID: "task", Image: "bash:5.2", Script: "sleep 30",
+		}, orchestrator.ExecutionContext{AttemptID: "att-cancel"}, make(chan types.ExecutionEvent, 8))
 	}()
 	waitForPIDFile(t, startedPath)
 	cancel()
@@ -220,21 +297,22 @@ func TestDockerExecutor_RealDaemonCancellationCleansContainer(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	task := orchestrator.TaskDef{ID: "task", WorkflowID: "wf-real", AttemptID: "att-real-cancel", Image: image, Script: "printf 'ready\\n'; while :; do :; done"}
+	task := orchestrator.TaskDef{ID: "task", Image: image, Script: "printf 'ready\\n'; while :; do :; done"}
+	execution := orchestrator.ExecutionContext{WorkflowID: "wf-real", AttemptID: "att-real-cancel"}
 	events := make(chan types.ExecutionEvent, 32)
 	resultCh := make(chan types.TaskResult, 1)
 	go func() {
 		resultCh <- NewDocker("task", DockerConfig{
 			Binary: binary, Network: "none", MemoryLimit: "64m", CPULimit: 0.1, PidsLimit: 32,
 			ReadOnlyRootFS: true, TmpfsSize: "16m",
-		}, slog.New(slog.NewTextHandler(io.Discard, nil))).Execute(ctx, task, events)
+		}, slog.New(slog.NewTextHandler(io.Discard, nil))).Execute(ctx, task, execution, events)
 	}()
 
 	readyDeadline := time.After(30 * time.Second)
 	for {
 		select {
 		case event := <-events:
-			if event.Step == "stdout" && event.Content == "ready" {
+			if event.Kind == "stdout" && event.Content == "ready" {
 				cancel()
 				goto cancelled
 			}
@@ -252,7 +330,7 @@ cancelled:
 	case <-time.After(15 * time.Second):
 		t.Fatal("real Docker Execute() did not return after cancellation")
 	}
-	name := dockerContainerName(task)
+	name := dockerContainerName(task.ID, execution)
 	if err := exec.Command(binary, "container", "inspect", name).Run(); err == nil {
 		t.Fatalf("container %q remains after cancellation", name)
 	}
@@ -283,7 +361,7 @@ func testCmdExecutorStopsChild(t *testing.T, newContext func() (context.Context,
 				"sleep 30 & child=$!; printf '%%s' \"$child\" > %s; wait \"$child\"",
 				shellQuote(pidFile),
 			),
-		}, make(chan types.ExecutionEvent, 32))
+		}, orchestrator.ExecutionContext{}, make(chan types.ExecutionEvent, 32))
 	}()
 
 	pidText := waitForPIDFile(t, pidFile)

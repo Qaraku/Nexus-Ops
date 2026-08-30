@@ -3,6 +3,7 @@ package inmemory
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -229,6 +230,88 @@ func TestTransitionStatusUpdatedAtStoredAsUTC(t *testing.T) {
 	}
 	if tasks[0].UpdatedAt.Location() != time.UTC {
 		t.Fatalf("stored task UpdatedAt location = %v, want %v", tasks[0].UpdatedAt.Location(), time.UTC)
+	}
+}
+
+func TestQueryTaskAttemptLogsPagesFromTailAndHead(t *testing.T) {
+	t.Parallel()
+
+	store := New()
+	ctx := context.Background()
+	const (
+		workflowID = "wf-log-page"
+		taskID     = "task-log-page"
+		attemptID  = "att-log-page"
+	)
+	if err := store.SaveWorkflow(ctx, repository.Workflow{WorkflowID: workflowID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertTask(ctx, repository.WorkflowTask{WorkflowID: workflowID, TaskID: taskID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CreateTaskAttempt(ctx, repository.TaskAttempt{
+		AttemptID: attemptID, WorkflowID: workflowID, TaskID: taskID,
+		AttemptNumber: 1, EngineInstanceID: "engine-test",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	base := time.Date(2026, 8, 28, 9, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ {
+		at := base.Add(time.Duration(i) * time.Second)
+		if err := store.AppendTaskLog(ctx, repository.TaskLog{
+			WorkflowID: workflowID, TaskID: taskID, AttemptID: attemptID,
+			Kind: "stdout", Content: fmt.Sprintf("line-%d", i), OccurredAt: at, CreatedAt: at,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	latest, err := store.QueryTaskAttemptLogs(ctx, attemptID, repository.TaskLogQuery{Limit: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTaskLogContents(t, latest.Logs, "line-3", "line-4")
+	if latest.NextCursor == nil {
+		t.Fatal("latest page should expose a cursor for older logs")
+	}
+
+	older, err := store.QueryTaskAttemptLogs(ctx, attemptID, repository.TaskLogQuery{
+		Limit: 2, Direction: repository.TaskLogDirectionBackward, Cursor: latest.NextCursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTaskLogContents(t, older.Logs, "line-1", "line-2")
+
+	head, err := store.QueryTaskAttemptLogs(ctx, attemptID, repository.TaskLogQuery{
+		Limit: 2, Direction: repository.TaskLogDirectionForward,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTaskLogContents(t, head.Logs, "line-0", "line-1")
+	if head.NextCursor == nil {
+		t.Fatal("head page should expose a cursor for newer logs")
+	}
+	newer, err := store.QueryTaskAttemptLogs(ctx, attemptID, repository.TaskLogQuery{
+		Limit: 2, Direction: repository.TaskLogDirectionForward, Cursor: head.NextCursor,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertTaskLogContents(t, newer.Logs, "line-2", "line-3")
+}
+
+func assertTaskLogContents(t *testing.T, logs []repository.TaskLog, want ...string) {
+	t.Helper()
+	if len(logs) != len(want) {
+		t.Fatalf("log count = %d, want %d: %+v", len(logs), len(want), logs)
+	}
+	for i := range want {
+		if logs[i].Content != want[i] {
+			t.Fatalf("logs[%d].Content = %q, want %q", i, logs[i].Content, want[i])
+		}
 	}
 }
 

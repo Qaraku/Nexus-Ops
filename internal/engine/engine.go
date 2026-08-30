@@ -42,7 +42,7 @@ type Engine struct {
 	stateStore  repository.Store
 	execution   taskExecution
 	lifecycle   engineLifecycle
-	attempts    attemptRuntime
+	attempts    attemptTracker
 	subscribers *subscriberHub
 
 	// Runtime policy and shared capacity.
@@ -112,7 +112,7 @@ func NewWithStore(cfg config.OrchestratorConfig, logger *slog.Logger, stateStore
 		execution:   newTaskExecution(logger),
 		subscribers: newSubscriberHub(),
 		lifecycle:   newEngineLifecycle(),
-		attempts:    newAttemptRuntime(),
+		attempts:    newAttemptTracker(),
 		instanceID:  newEngineInstanceID(),
 		now: func() time.Time {
 			return time.Now().UTC()
@@ -143,8 +143,8 @@ func NewWithStore(cfg config.OrchestratorConfig, logger *slog.Logger, stateStore
 
 	// Each scheduled task gets an independent executor instance so mutable
 	// execution state is not shared across attempts.
-	execFn := func(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
-		return e.execution.execute(ctx, task, events)
+	execFn := func(ctx context.Context, task orchestrator.TaskDef, execution orchestrator.ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
+		return e.execution.execute(ctx, task, execution, events)
 	}
 
 	e.scheduler = orchestrator.NewScheduler(
@@ -315,7 +315,6 @@ func (e *Engine) CancelWorkflow(ctx context.Context, workflowID string) error {
 // workflow active and returns persisted retry plans; terminal runs close subscribers.
 func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orchestrator.DAG) []retryPlan {
 	terminal := true
-	defer e.attempts.clearLogBudgets(workflowID)
 	defer func() {
 		if terminal {
 			e.subscribers.closeWorkflow(workflowID)
@@ -337,7 +336,7 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 		for ev := range events {
 			e.subscribers.broadcast(workflowID, ev)
 			if err := e.persistExecutionEvent(workflowID, ev); err != nil {
-				e.logger.Error("failed to persist execution event", "workflow_id", workflowID, "task_id", ev.TaskID, "step", ev.Step, "error", err)
+				e.logger.Error("failed to persist execution event", "workflow_id", workflowID, "task_id", ev.TaskID, "step", ev.Kind, "error", err)
 			}
 		}
 	}()
@@ -346,6 +345,7 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 	if err != nil {
 		close(events)
 		<-fanoutDone
+		e.flushWorkflowLogRetention(workflowID)
 		e.logger.Error("failed to load workflow before scheduling", "workflow_id", workflowID, "error", err)
 		return nil
 	}
@@ -353,17 +353,15 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 	var plansMu sync.Mutex
 	scheduler := e.scheduler.WithWorkflowID(workflowID).WithBeforeExecute(func(taskCtx context.Context, task orchestrator.TaskDef) error {
 		return e.prepareTaskAttempt(taskCtx, workflowID, task.ID)
-	}).WithBeforeLaunch(func(taskCtx context.Context, task *orchestrator.TaskDef) error {
+	}).WithBeforeLaunch(func(taskCtx context.Context, task orchestrator.TaskDef) (orchestrator.ExecutionContext, error) {
 		if err := e.startTaskAttempt(taskCtx, workflowID, task.ID); err != nil {
-			return err
+			return orchestrator.ExecutionContext{}, err
 		}
 		attemptID, ok := e.attempts.activeID(workflowID, task.ID)
 		if !ok {
-			return fmt.Errorf("engine: missing active attempt after launch gate for %s/%s", workflowID, task.ID)
+			return orchestrator.ExecutionContext{}, fmt.Errorf("engine: missing active attempt after launch gate for %s/%s", workflowID, task.ID)
 		}
-		task.WorkflowID = workflowID
-		task.AttemptID = attemptID
-		return nil
+		return orchestrator.ExecutionContext{WorkflowID: workflowID, AttemptID: attemptID}, nil
 	}).WithAfterExecute(func(taskCtx context.Context, task orchestrator.TaskDef, result types.TaskResult) (orchestrator.TaskResultAction, error) {
 		action, plan, persistErr := e.persistTaskResultWithRetry(workflowID, task, result, workflow.DeadlineAt)
 		if persistErr != nil {
@@ -391,6 +389,7 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 	results, runErr := scheduler.Run(ctx, dag, events)
 	close(events)
 	<-fanoutDone
+	e.flushWorkflowLogRetention(workflowID)
 
 	if errors.Is(runErr, orchestrator.ErrRetryWaiting) {
 		terminal = false
@@ -597,7 +596,7 @@ func (e *Engine) prepareTaskAttempt(ctx context.Context, workflowID, taskID stri
 			return err
 		})
 		if err == nil {
-			e.attempts.remember(workflowID, taskID, attempt.AttemptID)
+			e.attempts.remember(workflowID, taskID, attempt.AttemptID, e.execution.maxLogBytesPerAttempt())
 			return nil
 		}
 		if !errors.Is(err, repository.ErrVersionConflict) {
@@ -771,33 +770,67 @@ func (e *Engine) persistExecutionEvent(workflowID string, ev types.ExecutionEven
 		return nil
 	}
 
-	eventAt := ev.Timestamp.UTC()
-	if eventAt.IsZero() {
-		eventAt = time.Now().UTC()
-	}
-
 	attemptID := ev.AttemptID
 	if attemptID == "" {
 		attemptID, _ = e.attempts.activeID(workflowID, ev.TaskID)
 	}
-	logLimit := e.execution.maxLogBytesPerAttempt()
-	if persist, marker := e.attempts.reserveLogBytes(workflowID, attemptID, len(ev.Content), logLimit); !persist {
-		if !marker {
+	if isBoundedExecutionOutput(ev.Kind) {
+		shouldPersistNow, err := e.attempts.retainOutputEvent(attemptID, ev)
+		if err != nil {
+			return err
+		}
+		if !shouldPersistNow {
 			return nil
 		}
-		ev.Step = "log_truncated"
-		ev.Content = fmt.Sprintf("execution log capture truncated after %d bytes", logLimit)
+	}
+	return e.appendExecutionEvent(workflowID, attemptID, ev)
+}
+
+func isBoundedExecutionOutput(kind types.ExecutionEventKind) bool {
+	return kind == types.ExecutionEventKindStdout || kind == types.ExecutionEventKindStderr
+}
+
+func (e *Engine) appendExecutionEvent(workflowID, attemptID string, ev types.ExecutionEvent) error {
+	eventAt := ev.Timestamp.UTC()
+	if eventAt.IsZero() {
+		eventAt = time.Now().UTC()
 	}
 	return e.stateStore.AppendTaskLog(context.Background(), repository.TaskLog{
 		WorkflowID: workflowID,
 		TaskID:     ev.TaskID,
 		AttemptID:  attemptID,
-		Step:       ev.Step,
+		Kind:       ev.Kind,
 		Content:    ev.Content,
 		ToolCall:   ev.ToolCall,
 		OccurredAt: eventAt,
 		CreatedAt:  eventAt,
 	})
+}
+
+func (e *Engine) flushWorkflowLogRetention(workflowID string) {
+	for _, flush := range e.attempts.flushLogRetention(workflowID) {
+		if flush.droppedEvents > 0 {
+			markerAt := flush.markerAt.UTC()
+			if markerAt.IsZero() {
+				markerAt = time.Now().UTC()
+			}
+			marker := types.ExecutionEvent{
+				TaskID:    flush.taskID,
+				AttemptID: flush.attemptID,
+				Kind:      "log_truncated",
+				Content:   fmt.Sprintf("execution log middle omitted: %d bytes across %d events; retained head and tail", flush.droppedBytes, flush.droppedEvents),
+				Timestamp: markerAt,
+			}
+			if err := e.appendExecutionEvent(flush.workflowID, flush.attemptID, marker); err != nil {
+				e.logger.Error("failed to persist execution log truncation marker", "workflow_id", workflowID, "task_id", flush.taskID, "attempt_id", flush.attemptID, "error", err)
+			}
+		}
+		for _, ev := range flush.tail {
+			if err := e.appendExecutionEvent(flush.workflowID, flush.attemptID, ev); err != nil {
+				e.logger.Error("failed to persist retained execution log tail", "workflow_id", workflowID, "task_id", flush.taskID, "attempt_id", flush.attemptID, "error", err)
+			}
+		}
+	}
 }
 
 func (e *Engine) persistTaskResult(workflowID string, result types.TaskResult) error {

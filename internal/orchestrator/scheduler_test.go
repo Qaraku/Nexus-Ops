@@ -20,13 +20,13 @@ func normalizeWorkflowYAML(s string) []byte {
 
 // mockExecutor simulates an executor that completes successfully after a short delay.
 func mockExecutor(delay time.Duration) ExecutorFunc {
-	return func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+	return func(ctx context.Context, task TaskDef, _ ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 		start := time.Now()
 
 		// Emit a lightweight execution event.
 		events <- types.ExecutionEvent{
 			TaskID:    task.ID,
-			Step:      "start",
+			Kind:      "start",
 			Content:   "processing " + task.ID,
 			Timestamp: time.Now(),
 		}
@@ -111,7 +111,7 @@ tasks:
 	var current int64
 
 	// Track peak concurrency.
-	trackingTask := func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+	trackingTask := func(ctx context.Context, task TaskDef, _ ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 		c := atomic.AddInt64(&current, 1)
 		for {
 			old := atomic.LoadInt64(&maxConcurrent)
@@ -166,7 +166,7 @@ tasks:
 	var maxConcurrent int64
 	var current int64
 
-	trackingTask := func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+	trackingTask := func(ctx context.Context, task TaskDef, _ ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 		c := atomic.AddInt64(&current, 1)
 		for {
 			old := atomic.LoadInt64(&maxConcurrent)
@@ -252,7 +252,7 @@ tasks:
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
 
-	slowExec := func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+	slowExec := func(ctx context.Context, task TaskDef, _ ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 		start := time.Now()
 		select {
 		case <-time.After(200 * time.Millisecond):
@@ -319,7 +319,7 @@ tasks:
 	var mu sync.Mutex
 	var order []string
 
-	orderTask := func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+	orderTask := func(ctx context.Context, task TaskDef, _ ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 		time.Sleep(10 * time.Millisecond)
 		mu.Lock()
 		order = append(order, task.ID)

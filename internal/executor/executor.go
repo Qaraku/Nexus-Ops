@@ -26,7 +26,7 @@ import (
 // Executor 是调度器和引擎依赖的最小执行接口。
 // 该接口便于在测试中做 Mock，也便于后续替换具体实现。
 type Executor interface {
-	Execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult
+	Execute(ctx context.Context, task orchestrator.TaskDef, execution orchestrator.ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult
 }
 
 // Options controls bounded in-memory result capture. Execution events remain
@@ -120,31 +120,35 @@ func (e *CmdExecutor) Use(h Hook) {
 //  4. Context 级联取消
 //     父 ctx 取消/超时时 kill(-pgid, SIGKILL) → cmd.Wait() 回收内核资源
 //     → wg.Wait() 排空管道残留行 → 返回超时错误。
-func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, execution orchestrator.ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 	t0 := time.Now()
 	tid := task.ID
+	failBeforeStart := func(message string, kind types.TaskFailureKind) types.TaskResult {
+		e.emit(events, tid, execution.AttemptID, "error", message)
+		return e.failure(t0, tid, "", message, kind)
+	}
 
 	// 快速失败：context 已过期
 	if err := ctx.Err(); err != nil {
-		return e.failure(t0, tid, "", err.Error(), failureKindForContext(err))
+		return failBeforeStart(err.Error(), failureKindForContext(err))
 	}
 
 	cmdStr := task.Script
 	if cmdStr == "" {
-		return e.failure(t0, tid, "", "executor: task.Script is required", types.TaskFailureStart)
+		return failBeforeStart("executor: task.Script is required", types.TaskFailureStart)
 	}
 
 	// 责任链：遍历所有安全拦截 Hook
 	for _, h := range e.hooks {
 		if err := h(ctx, cmdStr); err != nil {
-			e.emit(events, tid, task.AttemptID, "error", fmt.Sprintf("hook rejected: %v", err))
+			e.emit(events, tid, execution.AttemptID, "error", fmt.Sprintf("hook rejected: %v", err))
 			return e.failure(t0, tid, "", err.Error(), types.TaskFailureStart)
 		}
 	}
 
 	// 再次检查 context——Hook 链可能耗时
 	if err := ctx.Err(); err != nil {
-		return e.failure(t0, tid, "", err.Error(), failureKindForContext(err))
+		return failBeforeStart(err.Error(), failureKindForContext(err))
 	}
 
 	// 通过 bash -c 执行的原因：
@@ -154,9 +158,9 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 	//   安全前提：Hook 链中应包含注入检测规则以过滤恶意元字符。
 	cmd := exec.Command("bash", "-c", cmdStr)
 	cmd.Env = append(os.Environ(),
-		"NEXUSOPS_WORKFLOW_ID="+task.WorkflowID,
+		"NEXUSOPS_WORKFLOW_ID="+execution.WorkflowID,
 		"NEXUSOPS_TASK_ID="+task.ID,
-		"NEXUSOPS_ATTEMPT_ID="+task.AttemptID,
+		"NEXUSOPS_ATTEMPT_ID="+execution.AttemptID,
 	)
 
 	// Setpgid=true：子进程成为新进程组的 leader，PGID == 子进程 PID。
@@ -166,22 +170,22 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return e.failure(t0, tid, "", fmt.Sprintf("stdout pipe: %v", err), types.TaskFailureStart)
+		return failBeforeStart(fmt.Sprintf("stdout pipe: %v", err), types.TaskFailureStart)
 	}
 	stderr, err := cmd.StderrPipe()
 	if err != nil {
-		return e.failure(t0, tid, "", fmt.Sprintf("stderr pipe: %v", err), types.TaskFailureStart)
+		return failBeforeStart(fmt.Sprintf("stderr pipe: %v", err), types.TaskFailureStart)
 	}
 
 	if err := cmd.Start(); err != nil {
-		return e.failure(t0, tid, "", fmt.Sprintf("exec: %v", err), types.TaskFailureStart)
+		return failBeforeStart(fmt.Sprintf("exec: %v", err), types.TaskFailureStart)
 	}
 	startedAt := time.Now().UTC()
 
 	// PGID 必须在 Start() 之后获取——此时内核已分配 PID。
 	pgid := cmd.Process.Pid
 	e.logger.Info("cmd started", "task", tid, "pgid", pgid, "cmd", cmdStr)
-	e.emit(events, tid, task.AttemptID, "start", cmdStr)
+	e.emit(events, tid, execution.AttemptID, "start", cmdStr)
 
 	// 管道读取 goroutine：每个 pipe 一个 reader，独立消费互不阻塞。
 	// 只有 stdout 的有限前缀保存在 TaskResult；stderr 始终只通过事件流
@@ -193,7 +197,7 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 		wg              sync.WaitGroup
 	)
 	wg.Add(2)
-	readPipe := func(r io.ReadCloser, stream string, captureOutput bool) {
+	readPipe := func(r io.ReadCloser, stream types.ExecutionEventKind, captureOutput bool) {
 		defer wg.Done()
 		defer r.Close()
 		sc := bufio.NewScanner(r)
@@ -201,7 +205,7 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 		for sc.Scan() {
 			txt := sc.Text()
-			e.emit(events, tid, task.AttemptID, stream, txt)
+			e.emit(events, tid, execution.AttemptID, stream, txt)
 			if captureOutput {
 				mu.Lock()
 				if appendBoundedOutput(&outBuf, e.maxCapturedOutputBytes, txt+"\n") {
@@ -233,7 +237,7 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 		}
 		<-procDone // 等待 Wait() 回收僵尸
 		wg.Wait()  // 排空管道残留数据
-		e.emit(events, tid, task.AttemptID, "error", "cancelled: "+ctx.Err().Error())
+		e.emit(events, tid, execution.AttemptID, "error", "cancelled: "+ctx.Err().Error())
 		result := e.failure(t0, tid, capturedOutput(outBuf.String(), outputTruncated, e.maxCapturedOutputBytes), ctx.Err().Error(), failureKindForContext(ctx.Err()))
 		result.ExitSignal = syscall.SIGKILL.String()
 		return withStartedAt(result, startedAt)
@@ -243,7 +247,7 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 		wg.Wait()
 		if waitErr != nil {
 			// 非零退出码或系统级错误（如 OOM killer）。
-			e.emit(events, tid, task.AttemptID, "error", waitErr.Error())
+			e.emit(events, tid, execution.AttemptID, "error", waitErr.Error())
 			result := e.failure(t0, tid, capturedOutput(outBuf.String(), outputTruncated, e.maxCapturedOutputBytes), waitErr.Error(), types.TaskFailureExecution)
 			var exitErr *exec.ExitError
 			if errors.As(waitErr, &exitErr) {
@@ -259,28 +263,37 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ev
 			}
 			return withStartedAt(result, startedAt)
 		}
-		e.emit(events, tid, task.AttemptID, "finish", "exit 0")
+		e.emit(events, tid, execution.AttemptID, "finish", "exit 0")
 		return withStartedAt(e.res(t0, tid, true, capturedOutput(outBuf.String(), outputTruncated, e.maxCapturedOutputBytes), ""), startedAt)
 	}
 }
 
-// emit 非阻塞发送执行事件。
-// events 为 nil 或消费者满时静默丢弃——保证执行活性优先于事件完整性。
-func (e *CmdExecutor) emit(events chan<- types.ExecutionEvent, taskID, attemptID, step, content string) {
+// emit sends lifecycle events reliably while keeping stdout/stderr best-effort.
+// A full output queue must not block a noisy process, but start/error/finish are
+// execution boundaries and must reach the Engine before Execute returns.
+func (e *CmdExecutor) emit(events chan<- types.ExecutionEvent, taskID, attemptID string, kind types.ExecutionEventKind, content string) {
+	emitExecutionEvent(events, taskID, attemptID, kind, content)
+}
+
+func emitExecutionEvent(events chan<- types.ExecutionEvent, taskID, attemptID string, kind types.ExecutionEventKind, content string) {
 	if events == nil {
 		return
 	}
 	ev := types.ExecutionEvent{
 		TaskID:    taskID,
 		AttemptID: attemptID,
-		Step:      step,
+		Kind:      kind,
 		Content:   content,
 		Timestamp: time.Now(),
 	}
-	select {
-	case events <- ev:
-	default:
+	if kind == types.ExecutionEventKindStdout || kind == types.ExecutionEventKindStderr {
+		select {
+		case events <- ev:
+		default:
+		}
+		return
 	}
+	events <- ev
 }
 
 // appendBoundedOutput appends until limit and reports whether any bytes were

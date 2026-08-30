@@ -23,7 +23,8 @@ var errStoreClosed = errors.New("inmemory store: store already closed")
 
 // Store 是 repository.Store 的内存实现，主要用于测试与本地开发。
 type Store struct {
-	mu     sync.RWMutex
+	mu sync.RWMutex
+	// closed 表示 Store.Close 已被调用；关闭后所有后续读写都应失败。
 	closed bool
 
 	workflows   map[string]repository.Workflow
@@ -499,42 +500,112 @@ func (s *Store) ListTaskLogs(ctx context.Context, workflowID string, limit int) 
 		limit = defaultTaskLogLimit
 	}
 
-	source := s.logs[workflowID]
-	if len(source) > limit {
-		// 日志按写入顺序存储，这里返回前 limit 条记录。
-		source = source[:limit]
+	logs := append([]repository.TaskLog(nil), s.logs[workflowID]...)
+	sort.SliceStable(logs, func(i, j int) bool {
+		if logs[i].OccurredAt.Equal(logs[j].OccurredAt) {
+			return logs[i].ID < logs[j].ID
+		}
+		return logs[i].OccurredAt.Before(logs[j].OccurredAt)
+	})
+	if len(logs) > limit {
+		logs = logs[:limit]
 	}
-	logs := make([]repository.TaskLog, len(source))
-	copy(logs, source)
 	return logs, nil
 }
 
 func (s *Store) ListTaskAttemptLogs(ctx context.Context, attemptID string, limit int) ([]repository.TaskLog, error) {
+	page, err := s.QueryTaskAttemptLogs(ctx, attemptID, repository.TaskLogQuery{
+		Limit:     limit,
+		Direction: repository.TaskLogDirectionForward,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return page.Logs, nil
+}
+
+// QueryTaskAttemptLogs implements repository.Store log pagination for the in-memory store.
+func (s *Store) QueryTaskAttemptLogs(ctx context.Context, attemptID string, query repository.TaskLogQuery) (repository.TaskLogPage, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
-		return nil, errStoreClosed
+		return repository.TaskLogPage{}, errStoreClosed
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return repository.TaskLogPage{}, err
 	}
 	attempt, ok := s.attempts[attemptID]
 	if !ok {
-		return nil, repository.ErrTaskAttemptNotFound
+		return repository.TaskLogPage{}, repository.ErrTaskAttemptNotFound
 	}
-	if limit <= 0 {
-		limit = defaultTaskLogLimit
+	if query.Limit <= 0 {
+		query.Limit = defaultTaskLogLimit
 	}
+	if query.Direction == "" {
+		query.Direction = repository.TaskLogDirectionBackward
+	}
+	if query.Direction != repository.TaskLogDirectionForward && query.Direction != repository.TaskLogDirectionBackward {
+		return repository.TaskLogPage{}, fmt.Errorf("inmemory store: invalid task log direction %q", query.Direction)
+	}
+
 	logs := make([]repository.TaskLog, 0)
 	for _, log := range s.logs[attempt.WorkflowID] {
 		if log.AttemptID == attemptID {
 			logs = append(logs, log)
-			if len(logs) == limit {
-				break
-			}
 		}
 	}
-	return logs, nil
+	sort.SliceStable(logs, func(i, j int) bool {
+		return taskLogBefore(logs[i], logs[j])
+	})
+
+	eligible := make([]repository.TaskLog, 0, len(logs))
+	for _, log := range logs {
+		if query.Cursor == nil || taskLogIsInDirection(log, *query.Cursor, query.Direction) {
+			eligible = append(eligible, log)
+		}
+	}
+
+	page := repository.TaskLogPage{}
+	if query.Direction == repository.TaskLogDirectionForward {
+		if len(eligible) > query.Limit {
+			page.NextCursor = taskLogCursor(eligible[query.Limit-1])
+			eligible = eligible[:query.Limit]
+		}
+		page.Logs = eligible
+		return page, nil
+	}
+
+	start := 0
+	if len(eligible) > query.Limit {
+		start = len(eligible) - query.Limit
+		page.NextCursor = taskLogCursor(eligible[start])
+	}
+	page.Logs = append([]repository.TaskLog(nil), eligible[start:]...)
+	return page, nil
+}
+
+func taskLogBefore(a, b repository.TaskLog) bool {
+	if a.OccurredAt.Equal(b.OccurredAt) {
+		return a.ID < b.ID
+	}
+	return a.OccurredAt.Before(b.OccurredAt)
+}
+
+func taskLogIsInDirection(log repository.TaskLog, cursor repository.TaskLogCursor, direction repository.TaskLogDirection) bool {
+	if log.OccurredAt.Equal(cursor.OccurredAt) {
+		if direction == repository.TaskLogDirectionForward {
+			return log.ID > cursor.ID
+		}
+		return log.ID < cursor.ID
+	}
+	if direction == repository.TaskLogDirectionForward {
+		return log.OccurredAt.After(cursor.OccurredAt)
+	}
+	return log.OccurredAt.Before(cursor.OccurredAt)
+}
+
+func taskLogCursor(log repository.TaskLog) *repository.TaskLogCursor {
+	return &repository.TaskLogCursor{OccurredAt: log.OccurredAt, ID: log.ID}
 }
 
 func (tx *txStore) SaveWorkflow(ctx context.Context, workflow repository.Workflow) error {

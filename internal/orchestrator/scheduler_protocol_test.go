@@ -28,7 +28,7 @@ func TestSchedulerRun_DispatchReadyBoundsTaskGoroutines(t *testing.T) {
 
 	release := make(chan struct{})
 	var started atomic.Int32
-	execFn := func(_ context.Context, task TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+	execFn := func(_ context.Context, task TaskDef, _ ExecutionContext, _ chan<- types.ExecutionEvent) types.TaskResult {
 		started.Add(1)
 		<-release
 		return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: true}
@@ -60,22 +60,20 @@ func TestScheduler_CallbackProtocolOrderAndTaskMutation(t *testing.T) {
 	}
 
 	var order []string
-	var executedTask TaskDef
+	var executedContext ExecutionContext
 	scheduler := NewScheduler(1, time.Second, time.Second,
-		func(_ context.Context, task TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+		func(_ context.Context, task TaskDef, execution ExecutionContext, _ chan<- types.ExecutionEvent) types.TaskResult {
 			order = append(order, "execute")
-			executedTask = task
+			executedContext = execution
 			return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: true}
 		}, testSchedulerLogger()).
 		WithBeforeExecute(func(context.Context, TaskDef) error {
 			order = append(order, "before-execute")
 			return nil
 		}).
-		WithBeforeLaunch(func(_ context.Context, task *TaskDef) error {
+		WithBeforeLaunch(func(_ context.Context, _ TaskDef) (ExecutionContext, error) {
 			order = append(order, "before-launch")
-			task.WorkflowID = "wf-test"
-			task.AttemptID = "attempt-test"
-			return nil
+			return ExecutionContext{WorkflowID: "wf-test", AttemptID: "attempt-test"}, nil
 		}).
 		WithAfterExecute(func(context.Context, TaskDef, types.TaskResult) (TaskResultAction, error) {
 			order = append(order, "after-execute")
@@ -94,8 +92,8 @@ func TestScheduler_CallbackProtocolOrderAndTaskMutation(t *testing.T) {
 			t.Fatalf("callback order = %v, want %v", order, wantOrder)
 		}
 	}
-	if executedTask.WorkflowID != "wf-test" || executedTask.AttemptID != "attempt-test" {
-		t.Fatalf("executor task runtime fields = workflow %q attempt %q", executedTask.WorkflowID, executedTask.AttemptID)
+	if executedContext.WorkflowID != "wf-test" || executedContext.AttemptID != "attempt-test" {
+		t.Fatalf("executor context = workflow %q attempt %q", executedContext.WorkflowID, executedContext.AttemptID)
 	}
 }
 
@@ -108,7 +106,7 @@ func TestScheduler_BeforeExecuteFailurePreventsExecutorLaunch(t *testing.T) {
 	var executorCalled atomic.Bool
 	var observedFailure types.TaskFailureKind
 	scheduler := NewScheduler(1, time.Second, time.Second,
-		func(_ context.Context, task TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+		func(_ context.Context, task TaskDef, _ ExecutionContext, _ chan<- types.ExecutionEvent) types.TaskResult {
 			executorCalled.Store(true)
 			return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: true}
 		}, testSchedulerLogger()).
@@ -142,7 +140,7 @@ func TestScheduler_RetryWaitPausesDAGWithoutUnlockingDownstream(t *testing.T) {
 
 	var executions atomic.Int32
 	scheduler := NewScheduler(1, time.Second, time.Second,
-		func(_ context.Context, task TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+		func(_ context.Context, task TaskDef, _ ExecutionContext, _ chan<- types.ExecutionEvent) types.TaskResult {
 			executions.Add(1)
 			return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: true}
 		}, testSchedulerLogger()).

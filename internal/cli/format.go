@@ -31,15 +31,15 @@ const (
 	BgBlue  = "\033[44m"
 )
 
-// StepStyle 定义执行步骤对应的颜色、图标与标签。
-type StepStyle struct {
+// EventKindStyle 定义执行步骤对应的颜色、图标与标签。
+type EventKindStyle struct {
 	Color string
 	Icon  string
 	Label string
 }
 
-// StepStyles 定义各执行步骤的视觉样式。
-var StepStyles = map[string]StepStyle{
+// EventKindStyles 定义各执行步骤的视觉样式。
+var EventKindStyles = map[string]EventKindStyle{
 	"start":  {Color: Cyan, Icon: "▶", Label: "START"},
 	"tool":   {Color: Yellow, Icon: "🔧", Label: "TOOL"},
 	"finish": {Color: Green, Icon: "✓", Label: "FINISH"},
@@ -50,7 +50,7 @@ var StepStyles = map[string]StepStyle{
 type EventData struct {
 	TaskID    string
 	AttemptID string
-	Step      string
+	Kind      string
 	Content   string
 	ToolCall  string
 	Timestamp time.Time
@@ -143,9 +143,9 @@ func (f *Formatter) StatusBadge(status string) string {
 
 // RenderEvent 将单条执行事件格式化为终端展示文本。
 func (f *Formatter) RenderEvent(ev EventData) string {
-	style, ok := StepStyles[ev.Step]
+	style, ok := EventKindStyles[ev.Kind]
 	if !ok {
-		style = StepStyle{Color: White, Icon: "•", Label: strings.ToUpper(ev.Step)}
+		style = EventKindStyle{Color: White, Icon: "•", Label: strings.ToUpper(ev.Kind)}
 	}
 
 	ts := ev.Timestamp.Format("15:04:05.000")

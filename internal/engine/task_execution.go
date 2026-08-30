@@ -102,7 +102,7 @@ func (x *taskExecution) resolve(dag *orchestrator.DAG) error {
 	return nil
 }
 
-func (x *taskExecution) execute(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+func (x *taskExecution) execute(ctx context.Context, task orchestrator.TaskDef, execution orchestrator.ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 	exec, err := x.registry.Create(task.Executor, task.ID)
 	if err != nil {
 		return types.TaskResult{
@@ -112,7 +112,7 @@ func (x *taskExecution) execute(ctx context.Context, task orchestrator.TaskDef, 
 			FailureKind: types.TaskFailureStart,
 		}
 	}
-	return exec.Execute(ctx, task, events)
+	return exec.Execute(ctx, task, execution, events)
 }
 
 func (x *taskExecution) maxCapturedOutputBytes() int {

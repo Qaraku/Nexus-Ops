@@ -85,15 +85,28 @@ type RetryPolicy struct {
 	RetryExitCodes []int             `yaml:"retry_exit_codes,omitempty" json:"retry_exit_codes"`
 }
 
+// ExecutionEventKind identifies what an execution event represents.
+type ExecutionEventKind string
+
+const (
+	ExecutionEventKindStart        ExecutionEventKind = "start"
+	ExecutionEventKindStdout       ExecutionEventKind = "stdout"
+	ExecutionEventKindStderr       ExecutionEventKind = "stderr"
+	ExecutionEventKindError        ExecutionEventKind = "error"
+	ExecutionEventKindFinish       ExecutionEventKind = "finish"
+	ExecutionEventKindTool         ExecutionEventKind = "tool"
+	ExecutionEventKindLogTruncated ExecutionEventKind = "log_truncated"
+)
+
 // ExecutionEvent represents a real-time progress signal emitted while a task
 // is executing. It is streamed to WebSocket and gRPC clients.
 type ExecutionEvent struct {
-	TaskID    string    `json:"task_id"`
-	AttemptID string    `json:"attempt_id,omitempty"`
-	Step      string    `json:"step"`                // e.g. "start" | "tool" | "finish" | "error"
-	Content   string    `json:"content"`             // Human-readable event message
-	ToolCall  string    `json:"tool_call,omitempty"` // Tool name invoked (if step == "act")
-	Timestamp time.Time `json:"timestamp"`
+	TaskID    string             `json:"task_id"`
+	AttemptID string             `json:"attempt_id,omitempty"`
+	Kind      ExecutionEventKind `json:"kind"`                // Event kind such as start, stdout, stderr, error, or finish.
+	Content   string             `json:"content"`             // Human-readable event message
+	ToolCall  string             `json:"tool_call,omitempty"` // Tool name invoked (if kind == "tool")
+	Timestamp time.Time          `json:"timestamp"`
 }
 
 // TaskResult holds the final output of a task execution.

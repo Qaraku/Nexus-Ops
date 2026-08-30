@@ -89,7 +89,7 @@ tasks:
 	t.Logf("Total events: %d", len(events))
 	for i, ev := range events {
 		if i < 15 {
-			t.Logf("  [%s] %s: %s", ev.TaskID, ev.Step, ev.Content[:min(80, len(ev.Content))])
+			t.Logf("  [%s] %s: %s", ev.TaskID, ev.Kind, ev.Content[:min(80, len(ev.Content))])
 		}
 	}
 }

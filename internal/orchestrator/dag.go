@@ -18,10 +18,6 @@ type TaskDef struct {
 	Retry     *types.RetryPolicy `yaml:"retry,omitempty"`      // Automatic retry is disabled when omitted.
 	Executor  types.TaskExecutor `yaml:"executor,omitempty"`   // Resolved and frozen before persistence when omitted.
 	Image     string             `yaml:"image,omitempty"`      // Optional Docker image override.
-	// Runtime fields are injected by Engine after the attempt start gate. They
-	// never come from YAML and let scripts implement their own idempotency key.
-	WorkflowID string `yaml:"-"`
-	AttemptID  string `yaml:"-"`
 }
 
 // WorkflowDef is the top-level user workflow definition.

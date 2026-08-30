@@ -132,8 +132,11 @@ func (r *schedulerRun) execute(task TaskDef) scheduledResult {
 	taskCtx, taskCancel := context.WithTimeout(r.ctx, effectiveTO)
 	defer taskCancel()
 
+	var execution ExecutionContext
 	if s.beforeLaunch != nil {
-		if err := s.beforeLaunch(taskCtx, &task); err != nil {
+		var err error
+		execution, err = s.beforeLaunch(taskCtx, task)
+		if err != nil {
 			return r.finish(task, types.TaskResult{
 				ExecutorID:  task.ID,
 				TaskID:      task.ID,
@@ -147,7 +150,7 @@ func (r *schedulerRun) execute(task TaskDef) scheduledResult {
 	}
 
 	s.logger.Info("task dispatched", "task", task.ID, "timeout", effectiveTO)
-	return r.finish(task, s.execFn(taskCtx, task, r.events))
+	return r.finish(task, s.execFn(taskCtx, task, execution, r.events))
 }
 
 func (r *schedulerRun) finish(task TaskDef, result types.TaskResult) scheduledResult {

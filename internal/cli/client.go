@@ -146,7 +146,7 @@ func (c *Client) StreamEvents(ctx context.Context, workflowID string, handler fu
 		handler(EventData{
 			TaskID:    ev.GetTaskId(),
 			AttemptID: ev.GetAttemptId(),
-			Step:      ev.GetStep(),
+			Kind:      ev.GetKind(),
 			Content:   ev.GetContent(),
 			ToolCall:  ev.GetToolCall(),
 			Timestamp: time.Unix(ev.GetTimestampUnix(), 0),

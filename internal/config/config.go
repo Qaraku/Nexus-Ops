@@ -24,7 +24,9 @@ type ExecutionConfig struct {
 	// MaxCapturedOutputBytes bounds the stdout returned in a TaskResult. It
 	// does not change streaming events; those have a separate durable log cap.
 	MaxCapturedOutputBytes int `yaml:"max_captured_output_bytes"`
-	// MaxLogBytesPerAttempt limits persisted execution events for one attempt.
+	// MaxLogBytesPerAttempt bounds persisted stdout/stderr for one attempt.
+	// The Engine retains both the head and tail; structured lifecycle events
+	// are persisted outside this byte budget.
 	MaxLogBytesPerAttempt int                  `yaml:"max_log_bytes_per_attempt"`
 	Docker                DockerExecutorConfig `yaml:"docker"`
 }

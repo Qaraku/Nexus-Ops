@@ -64,7 +64,8 @@ func (e *Engine) ListTaskAttempts(ctx context.Context, workflowID, taskID string
 	return attempts, nil
 }
 
-// ListTaskAttemptLogs returns persisted logs for one attempt; Step distinguishes stdout and stderr.
+// ListTaskAttemptLogs preserves the historical head-first query used by
+// existing internal callers. New user-facing queries should use QueryTaskAttemptLogs.
 func (e *Engine) ListTaskAttemptLogs(ctx context.Context, attemptID string, limit int) ([]repository.TaskLog, error) {
 	if e.stateStore == nil {
 		return nil, errStateStoreNotConfigured
@@ -77,6 +78,23 @@ func (e *Engine) ListTaskAttemptLogs(ctx context.Context, attemptID string, limi
 		return nil, fmt.Errorf("engine: list task attempt logs %q: %w", attemptID, err)
 	}
 	return logs, nil
+}
+
+// QueryTaskAttemptLogs returns one bounded chronological page. An empty
+// direction defaults to backward so the first page contains the latest failure
+// context while still rendering oldest-to-newest within that page.
+func (e *Engine) QueryTaskAttemptLogs(ctx context.Context, attemptID string, query repository.TaskLogQuery) (repository.TaskLogPage, error) {
+	if e.stateStore == nil {
+		return repository.TaskLogPage{}, errStateStoreNotConfigured
+	}
+	if attemptID == "" {
+		return repository.TaskLogPage{}, errors.New("engine: attempt id is required")
+	}
+	page, err := e.stateStore.QueryTaskAttemptLogs(ctx, attemptID, query)
+	if err != nil {
+		return repository.TaskLogPage{}, fmt.Errorf("engine: query task attempt logs %q: %w", attemptID, err)
+	}
+	return page, nil
 }
 
 // ListWorkflows returns recent workflows in reverse submission order.

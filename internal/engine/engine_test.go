@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -423,7 +424,7 @@ func TestEngine_ShutdownHonorsDeadlineForUncooperativeExecutor(t *testing.T) {
 		1,
 		testCfg.WorkflowTimeout,
 		testCfg.TaskTimeout,
-		func(_ context.Context, task orchestrator.TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+		func(_ context.Context, task orchestrator.TaskDef, _ orchestrator.ExecutionContext, _ chan<- types.ExecutionEvent) types.TaskResult {
 			close(started)
 			<-release // 故意忽略 context，验证 Engine 的等待 deadline 不会无限阻塞。
 			return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: true}
@@ -497,8 +498,8 @@ func TestEngine_TaskAttemptPersistsExitOutcomeAndLogs(t *testing.T) {
 		if log.AttemptID != attempt.AttemptID {
 			t.Fatalf("log attempt id = %q, want %q", log.AttemptID, attempt.AttemptID)
 		}
-		hasStdout = hasStdout || log.Step == "stdout"
-		hasStderr = hasStderr || log.Step == "stderr"
+		hasStdout = hasStdout || log.Kind == "stdout"
+		hasStderr = hasStderr || log.Kind == "stderr"
 	}
 	if !hasStdout || !hasStderr {
 		t.Fatalf("attempt logs must retain stdout and stderr: %+v", logs)
@@ -513,7 +514,8 @@ func TestEngine_BoundsAttemptLogsAndCapturedOutput(t *testing.T) {
 	}))
 	defer shutdownEngineForTest(t, eng)
 
-	id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript("yes x|head -n 20"))
+	script := `i=0; while [ "$i" -lt 20 ]; do printf 'line-%02d\n' "$i"; i=$((i+1)); done`
+	id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript(script))
 	if err != nil {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
@@ -532,23 +534,43 @@ func TestEngine_BoundsAttemptLogsAndCapturedOutput(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTaskAttemptLogs() error: %v", err)
 	}
-	var persistedBytes int
-	var truncated bool
+	var outputBytes int
+	var hasStart, hasFinish, truncated bool
+	stdout := make([]string, 0)
 	for _, log := range logs {
 		if log.AttemptID != attempt.AttemptID {
 			t.Fatalf("log %+v is not associated with attempt %s", log, attempt.AttemptID)
 		}
-		if log.Step == "log_truncated" {
+		switch log.Kind {
+		case "start":
+			hasStart = true
+		case "finish":
+			hasFinish = true
+		case "log_truncated":
 			truncated = true
-			continue
+		case "stdout", "stderr":
+			outputBytes += len(log.Content)
+			if log.Kind == "stdout" {
+				stdout = append(stdout, log.Content)
+			}
 		}
-		persistedBytes += len(log.Content)
+	}
+	if !hasStart || !hasFinish {
+		t.Fatalf("structured lifecycle logs must survive output retention: %+v", logs)
 	}
 	if !truncated {
 		t.Fatalf("logs = %+v, want one log_truncated marker", logs)
 	}
-	if persistedBytes > 32 {
-		t.Fatalf("persisted log bytes = %d, want <= 32", persistedBytes)
+	if outputBytes > 32 {
+		t.Fatalf("persisted stdout/stderr bytes = %d, want <= 32", outputBytes)
+	}
+	for _, want := range []string{"line-00", "line-01", "line-18", "line-19"} {
+		if !slices.Contains(stdout, want) {
+			t.Fatalf("stdout logs = %v, want retained head/tail line %q", stdout, want)
+		}
+	}
+	if slices.Contains(stdout, "line-10") {
+		t.Fatalf("stdout logs = %v, middle output should have been omitted", stdout)
 	}
 }
 
@@ -604,7 +626,7 @@ func TestEngine_TaskAttemptClassifiesStartFailureAndTimeout(t *testing.T) {
 		1,
 		testCfg.WorkflowTimeout,
 		testCfg.TaskTimeout,
-		func(_ context.Context, task orchestrator.TaskDef, _ chan<- types.ExecutionEvent) types.TaskResult {
+		func(_ context.Context, task orchestrator.TaskDef, _ orchestrator.ExecutionContext, _ chan<- types.ExecutionEvent) types.TaskResult {
 			return types.TaskResult{TaskID: task.ID, ExecutorID: task.ID, Error: "injected process start failure", FailureKind: types.TaskFailureStart}
 		},
 		discardedLogger(),
@@ -881,12 +903,12 @@ func TestEngine_ExplicitStartFailureRetriesWithoutFirstScriptSideEffect(t *testi
 	defer shutdownEngineForTest(t, eng)
 	calls := 0
 	eng.scheduler = orchestrator.NewScheduler(1, testCfg.WorkflowTimeout, testCfg.TaskTimeout,
-		func(ctx context.Context, task orchestrator.TaskDef, events chan<- types.ExecutionEvent) types.TaskResult {
+		func(ctx context.Context, task orchestrator.TaskDef, execution orchestrator.ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult {
 			calls++
 			if calls == 1 {
 				return types.TaskResult{TaskID: task.ID, ExecutorID: task.ID, Error: "injected exec.Start failure", FailureKind: types.TaskFailureStart}
 			}
-			return executor.New(task.ID, discardedLogger()).Execute(ctx, task, events)
+			return executor.New(task.ID, discardedLogger()).Execute(ctx, task, execution, events)
 		}, discardedLogger())
 	id, err := eng.SubmitWorkflow(context.Background(), retryWorkflow(
 		"printf 'run\\n' >> "+shellQuote(marker),

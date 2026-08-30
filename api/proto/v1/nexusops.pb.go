@@ -21,6 +21,56 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+// Query direction for attempt logs. UNSPECIFIED defaults to BACKWARD.
+type TaskLogDirection int32
+
+const (
+	TaskLogDirection_TASK_LOG_DIRECTION_UNSPECIFIED TaskLogDirection = 0
+	TaskLogDirection_TASK_LOG_DIRECTION_FORWARD     TaskLogDirection = 1
+	TaskLogDirection_TASK_LOG_DIRECTION_BACKWARD    TaskLogDirection = 2
+)
+
+// Enum value maps for TaskLogDirection.
+var (
+	TaskLogDirection_name = map[int32]string{
+		0: "TASK_LOG_DIRECTION_UNSPECIFIED",
+		1: "TASK_LOG_DIRECTION_FORWARD",
+		2: "TASK_LOG_DIRECTION_BACKWARD",
+	}
+	TaskLogDirection_value = map[string]int32{
+		"TASK_LOG_DIRECTION_UNSPECIFIED": 0,
+		"TASK_LOG_DIRECTION_FORWARD":     1,
+		"TASK_LOG_DIRECTION_BACKWARD":    2,
+	}
+)
+
+func (x TaskLogDirection) Enum() *TaskLogDirection {
+	p := new(TaskLogDirection)
+	*p = x
+	return p
+}
+
+func (x TaskLogDirection) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (TaskLogDirection) Descriptor() protoreflect.EnumDescriptor {
+	return file_api_proto_nexusops_proto_enumTypes[0].Descriptor()
+}
+
+func (TaskLogDirection) Type() protoreflect.EnumType {
+	return &file_api_proto_nexusops_proto_enumTypes[0]
+}
+
+func (x TaskLogDirection) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use TaskLogDirection.Descriptor instead.
+func (TaskLogDirection) EnumDescriptor() ([]byte, []int) {
+	return file_api_proto_nexusops_proto_rawDescGZIP(), []int{0}
+}
+
 type SubmitWorkflowRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	WorkflowYaml  string                 `protobuf:"bytes,1,opt,name=workflow_yaml,json=workflowYaml,proto3" json:"workflow_yaml,omitempty"` // 原始 YAML 工作流定义
@@ -821,6 +871,8 @@ type ListTaskAttemptLogsRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	AttemptId     string                 `protobuf:"bytes,1,opt,name=attempt_id,json=attemptId,proto3" json:"attempt_id,omitempty"`
 	Limit         int32                  `protobuf:"varint,2,opt,name=limit,proto3" json:"limit,omitempty"`
+	Direction     TaskLogDirection       `protobuf:"varint,3,opt,name=direction,proto3,enum=nexusops.v1.TaskLogDirection" json:"direction,omitempty"`
+	Cursor        string                 `protobuf:"bytes,4,opt,name=cursor,proto3" json:"cursor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -869,11 +921,25 @@ func (x *ListTaskAttemptLogsRequest) GetLimit() int32 {
 	return 0
 }
 
+func (x *ListTaskAttemptLogsRequest) GetDirection() TaskLogDirection {
+	if x != nil {
+		return x.Direction
+	}
+	return TaskLogDirection_TASK_LOG_DIRECTION_UNSPECIFIED
+}
+
+func (x *ListTaskAttemptLogsRequest) GetCursor() string {
+	if x != nil {
+		return x.Cursor
+	}
+	return ""
+}
+
 type TaskAttemptLogEntry struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Id             uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	TaskId         string                 `protobuf:"bytes,2,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	Step           string                 `protobuf:"bytes,3,opt,name=step,proto3" json:"step,omitempty"`
+	Kind           string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
 	Content        string                 `protobuf:"bytes,4,opt,name=content,proto3" json:"content,omitempty"`
 	ToolCall       string                 `protobuf:"bytes,5,opt,name=tool_call,json=toolCall,proto3" json:"tool_call,omitempty"`
 	OccurredAtUnix int64                  `protobuf:"varint,6,opt,name=occurred_at_unix,json=occurredAtUnix,proto3" json:"occurred_at_unix,omitempty"`
@@ -925,9 +991,9 @@ func (x *TaskAttemptLogEntry) GetTaskId() string {
 	return ""
 }
 
-func (x *TaskAttemptLogEntry) GetStep() string {
+func (x *TaskAttemptLogEntry) GetKind() string {
 	if x != nil {
-		return x.Step
+		return x.Kind
 	}
 	return ""
 }
@@ -956,6 +1022,7 @@ func (x *TaskAttemptLogEntry) GetOccurredAtUnix() int64 {
 type ListTaskAttemptLogsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Logs          []*TaskAttemptLogEntry `protobuf:"bytes,1,rep,name=logs,proto3" json:"logs,omitempty"`
+	NextCursor    string                 `protobuf:"bytes,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -995,6 +1062,13 @@ func (x *ListTaskAttemptLogsResponse) GetLogs() []*TaskAttemptLogEntry {
 		return x.Logs
 	}
 	return nil
+}
+
+func (x *ListTaskAttemptLogsResponse) GetNextCursor() string {
+	if x != nil {
+		return x.NextCursor
+	}
+	return ""
 }
 
 type StreamEventsRequest struct {
@@ -1044,7 +1118,7 @@ func (x *StreamEventsRequest) GetWorkflowId() string {
 type ExecutionEvent struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	TaskId        string                 `protobuf:"bytes,1,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	Step          string                 `protobuf:"bytes,2,opt,name=step,proto3" json:"step,omitempty"`
+	Kind          string                 `protobuf:"bytes,2,opt,name=kind,proto3" json:"kind,omitempty"`
 	Content       string                 `protobuf:"bytes,3,opt,name=content,proto3" json:"content,omitempty"`
 	ToolCall      string                 `protobuf:"bytes,4,opt,name=tool_call,json=toolCall,proto3" json:"tool_call,omitempty"`
 	TimestampUnix int64                  `protobuf:"varint,5,opt,name=timestamp_unix,json=timestampUnix,proto3" json:"timestamp_unix,omitempty"` // Unix 秒级时间戳
@@ -1090,9 +1164,9 @@ func (x *ExecutionEvent) GetTaskId() string {
 	return ""
 }
 
-func (x *ExecutionEvent) GetStep() string {
+func (x *ExecutionEvent) GetKind() string {
 	if x != nil {
-		return x.Step
+		return x.Kind
 	}
 	return ""
 }
@@ -1194,31 +1268,39 @@ const file_api_proto_nexusops_proto_rawDesc = "" +
 	"\x0fstarted_at_unix\x18\v \x01(\x03R\rstartedAtUnix\x12(\n" +
 	"\x10finished_at_unix\x18\f \x01(\x03R\x0efinishedAtUnix\"U\n" +
 	"\x18ListTaskAttemptsResponse\x129\n" +
-	"\battempts\x18\x01 \x03(\v2\x1d.nexusops.v1.TaskAttemptEntryR\battempts\"Q\n" +
+	"\battempts\x18\x01 \x03(\v2\x1d.nexusops.v1.TaskAttemptEntryR\battempts\"\xa6\x01\n" +
 	"\x1aListTaskAttemptLogsRequest\x12\x1d\n" +
 	"\n" +
 	"attempt_id\x18\x01 \x01(\tR\tattemptId\x12\x14\n" +
-	"\x05limit\x18\x02 \x01(\x05R\x05limit\"\xb3\x01\n" +
+	"\x05limit\x18\x02 \x01(\x05R\x05limit\x12;\n" +
+	"\tdirection\x18\x03 \x01(\x0e2\x1d.nexusops.v1.TaskLogDirectionR\tdirection\x12\x16\n" +
+	"\x06cursor\x18\x04 \x01(\tR\x06cursor\"\xb3\x01\n" +
 	"\x13TaskAttemptLogEntry\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x17\n" +
 	"\atask_id\x18\x02 \x01(\tR\x06taskId\x12\x12\n" +
-	"\x04step\x18\x03 \x01(\tR\x04step\x12\x18\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x18\n" +
 	"\acontent\x18\x04 \x01(\tR\acontent\x12\x1b\n" +
 	"\ttool_call\x18\x05 \x01(\tR\btoolCall\x12(\n" +
-	"\x10occurred_at_unix\x18\x06 \x01(\x03R\x0eoccurredAtUnix\"S\n" +
+	"\x10occurred_at_unix\x18\x06 \x01(\x03R\x0eoccurredAtUnix\"t\n" +
 	"\x1bListTaskAttemptLogsResponse\x124\n" +
-	"\x04logs\x18\x01 \x03(\v2 .nexusops.v1.TaskAttemptLogEntryR\x04logs\"6\n" +
+	"\x04logs\x18\x01 \x03(\v2 .nexusops.v1.TaskAttemptLogEntryR\x04logs\x12\x1f\n" +
+	"\vnext_cursor\x18\x02 \x01(\tR\n" +
+	"nextCursor\"6\n" +
 	"\x13StreamEventsRequest\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\"\xba\x01\n" +
 	"\x0eExecutionEvent\x12\x17\n" +
 	"\atask_id\x18\x01 \x01(\tR\x06taskId\x12\x12\n" +
-	"\x04step\x18\x02 \x01(\tR\x04step\x12\x18\n" +
+	"\x04kind\x18\x02 \x01(\tR\x04kind\x12\x18\n" +
 	"\acontent\x18\x03 \x01(\tR\acontent\x12\x1b\n" +
 	"\ttool_call\x18\x04 \x01(\tR\btoolCall\x12%\n" +
 	"\x0etimestamp_unix\x18\x05 \x01(\x03R\rtimestampUnix\x12\x1d\n" +
 	"\n" +
-	"attempt_id\x18\x06 \x01(\tR\tattemptId2\x9b\x05\n" +
+	"attempt_id\x18\x06 \x01(\tR\tattemptId*w\n" +
+	"\x10TaskLogDirection\x12\"\n" +
+	"\x1eTASK_LOG_DIRECTION_UNSPECIFIED\x10\x00\x12\x1e\n" +
+	"\x1aTASK_LOG_DIRECTION_FORWARD\x10\x01\x12\x1f\n" +
+	"\x1bTASK_LOG_DIRECTION_BACKWARD\x10\x022\x9b\x05\n" +
 	"\vNexusEngine\x12Y\n" +
 	"\x0eSubmitWorkflow\x12\".nexusops.v1.SubmitWorkflowRequest\x1a#.nexusops.v1.SubmitWorkflowResponse\x12V\n" +
 	"\rListWorkflows\x12!.nexusops.v1.ListWorkflowsRequest\x1a\".nexusops.v1.ListWorkflowsResponse\x12b\n" +
@@ -1240,51 +1322,54 @@ func file_api_proto_nexusops_proto_rawDescGZIP() []byte {
 	return file_api_proto_nexusops_proto_rawDescData
 }
 
+var file_api_proto_nexusops_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
 var file_api_proto_nexusops_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_api_proto_nexusops_proto_goTypes = []any{
-	(*SubmitWorkflowRequest)(nil),       // 0: nexusops.v1.SubmitWorkflowRequest
-	(*SubmitWorkflowResponse)(nil),      // 1: nexusops.v1.SubmitWorkflowResponse
-	(*ListWorkflowsRequest)(nil),        // 2: nexusops.v1.ListWorkflowsRequest
-	(*WorkflowListEntry)(nil),           // 3: nexusops.v1.WorkflowListEntry
-	(*ListWorkflowsResponse)(nil),       // 4: nexusops.v1.ListWorkflowsResponse
-	(*GetWorkflowStatusRequest)(nil),    // 5: nexusops.v1.GetWorkflowStatusRequest
-	(*CancelWorkflowRequest)(nil),       // 6: nexusops.v1.CancelWorkflowRequest
-	(*CancelWorkflowResponse)(nil),      // 7: nexusops.v1.CancelWorkflowResponse
-	(*GetWorkflowStatusResponse)(nil),   // 8: nexusops.v1.GetWorkflowStatusResponse
-	(*TaskStatusEntry)(nil),             // 9: nexusops.v1.TaskStatusEntry
-	(*ListTaskAttemptsRequest)(nil),     // 10: nexusops.v1.ListTaskAttemptsRequest
-	(*TaskAttemptEntry)(nil),            // 11: nexusops.v1.TaskAttemptEntry
-	(*ListTaskAttemptsResponse)(nil),    // 12: nexusops.v1.ListTaskAttemptsResponse
-	(*ListTaskAttemptLogsRequest)(nil),  // 13: nexusops.v1.ListTaskAttemptLogsRequest
-	(*TaskAttemptLogEntry)(nil),         // 14: nexusops.v1.TaskAttemptLogEntry
-	(*ListTaskAttemptLogsResponse)(nil), // 15: nexusops.v1.ListTaskAttemptLogsResponse
-	(*StreamEventsRequest)(nil),         // 16: nexusops.v1.StreamEventsRequest
-	(*ExecutionEvent)(nil),              // 17: nexusops.v1.ExecutionEvent
+	(TaskLogDirection)(0),               // 0: nexusops.v1.TaskLogDirection
+	(*SubmitWorkflowRequest)(nil),       // 1: nexusops.v1.SubmitWorkflowRequest
+	(*SubmitWorkflowResponse)(nil),      // 2: nexusops.v1.SubmitWorkflowResponse
+	(*ListWorkflowsRequest)(nil),        // 3: nexusops.v1.ListWorkflowsRequest
+	(*WorkflowListEntry)(nil),           // 4: nexusops.v1.WorkflowListEntry
+	(*ListWorkflowsResponse)(nil),       // 5: nexusops.v1.ListWorkflowsResponse
+	(*GetWorkflowStatusRequest)(nil),    // 6: nexusops.v1.GetWorkflowStatusRequest
+	(*CancelWorkflowRequest)(nil),       // 7: nexusops.v1.CancelWorkflowRequest
+	(*CancelWorkflowResponse)(nil),      // 8: nexusops.v1.CancelWorkflowResponse
+	(*GetWorkflowStatusResponse)(nil),   // 9: nexusops.v1.GetWorkflowStatusResponse
+	(*TaskStatusEntry)(nil),             // 10: nexusops.v1.TaskStatusEntry
+	(*ListTaskAttemptsRequest)(nil),     // 11: nexusops.v1.ListTaskAttemptsRequest
+	(*TaskAttemptEntry)(nil),            // 12: nexusops.v1.TaskAttemptEntry
+	(*ListTaskAttemptsResponse)(nil),    // 13: nexusops.v1.ListTaskAttemptsResponse
+	(*ListTaskAttemptLogsRequest)(nil),  // 14: nexusops.v1.ListTaskAttemptLogsRequest
+	(*TaskAttemptLogEntry)(nil),         // 15: nexusops.v1.TaskAttemptLogEntry
+	(*ListTaskAttemptLogsResponse)(nil), // 16: nexusops.v1.ListTaskAttemptLogsResponse
+	(*StreamEventsRequest)(nil),         // 17: nexusops.v1.StreamEventsRequest
+	(*ExecutionEvent)(nil),              // 18: nexusops.v1.ExecutionEvent
 }
 var file_api_proto_nexusops_proto_depIdxs = []int32{
-	3,  // 0: nexusops.v1.ListWorkflowsResponse.workflows:type_name -> nexusops.v1.WorkflowListEntry
-	9,  // 1: nexusops.v1.GetWorkflowStatusResponse.tasks:type_name -> nexusops.v1.TaskStatusEntry
-	11, // 2: nexusops.v1.ListTaskAttemptsResponse.attempts:type_name -> nexusops.v1.TaskAttemptEntry
-	14, // 3: nexusops.v1.ListTaskAttemptLogsResponse.logs:type_name -> nexusops.v1.TaskAttemptLogEntry
-	0,  // 4: nexusops.v1.NexusEngine.SubmitWorkflow:input_type -> nexusops.v1.SubmitWorkflowRequest
-	2,  // 5: nexusops.v1.NexusEngine.ListWorkflows:input_type -> nexusops.v1.ListWorkflowsRequest
-	5,  // 6: nexusops.v1.NexusEngine.GetWorkflowStatus:input_type -> nexusops.v1.GetWorkflowStatusRequest
-	6,  // 7: nexusops.v1.NexusEngine.CancelWorkflow:input_type -> nexusops.v1.CancelWorkflowRequest
-	10, // 8: nexusops.v1.NexusEngine.ListTaskAttempts:input_type -> nexusops.v1.ListTaskAttemptsRequest
-	13, // 9: nexusops.v1.NexusEngine.ListTaskAttemptLogs:input_type -> nexusops.v1.ListTaskAttemptLogsRequest
-	16, // 10: nexusops.v1.NexusEngine.StreamEvents:input_type -> nexusops.v1.StreamEventsRequest
-	1,  // 11: nexusops.v1.NexusEngine.SubmitWorkflow:output_type -> nexusops.v1.SubmitWorkflowResponse
-	4,  // 12: nexusops.v1.NexusEngine.ListWorkflows:output_type -> nexusops.v1.ListWorkflowsResponse
-	8,  // 13: nexusops.v1.NexusEngine.GetWorkflowStatus:output_type -> nexusops.v1.GetWorkflowStatusResponse
-	7,  // 14: nexusops.v1.NexusEngine.CancelWorkflow:output_type -> nexusops.v1.CancelWorkflowResponse
-	12, // 15: nexusops.v1.NexusEngine.ListTaskAttempts:output_type -> nexusops.v1.ListTaskAttemptsResponse
-	15, // 16: nexusops.v1.NexusEngine.ListTaskAttemptLogs:output_type -> nexusops.v1.ListTaskAttemptLogsResponse
-	17, // 17: nexusops.v1.NexusEngine.StreamEvents:output_type -> nexusops.v1.ExecutionEvent
-	11, // [11:18] is the sub-list for method output_type
-	4,  // [4:11] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	4,  // 0: nexusops.v1.ListWorkflowsResponse.workflows:type_name -> nexusops.v1.WorkflowListEntry
+	10, // 1: nexusops.v1.GetWorkflowStatusResponse.tasks:type_name -> nexusops.v1.TaskStatusEntry
+	12, // 2: nexusops.v1.ListTaskAttemptsResponse.attempts:type_name -> nexusops.v1.TaskAttemptEntry
+	0,  // 3: nexusops.v1.ListTaskAttemptLogsRequest.direction:type_name -> nexusops.v1.TaskLogDirection
+	15, // 4: nexusops.v1.ListTaskAttemptLogsResponse.logs:type_name -> nexusops.v1.TaskAttemptLogEntry
+	1,  // 5: nexusops.v1.NexusEngine.SubmitWorkflow:input_type -> nexusops.v1.SubmitWorkflowRequest
+	3,  // 6: nexusops.v1.NexusEngine.ListWorkflows:input_type -> nexusops.v1.ListWorkflowsRequest
+	6,  // 7: nexusops.v1.NexusEngine.GetWorkflowStatus:input_type -> nexusops.v1.GetWorkflowStatusRequest
+	7,  // 8: nexusops.v1.NexusEngine.CancelWorkflow:input_type -> nexusops.v1.CancelWorkflowRequest
+	11, // 9: nexusops.v1.NexusEngine.ListTaskAttempts:input_type -> nexusops.v1.ListTaskAttemptsRequest
+	14, // 10: nexusops.v1.NexusEngine.ListTaskAttemptLogs:input_type -> nexusops.v1.ListTaskAttemptLogsRequest
+	17, // 11: nexusops.v1.NexusEngine.StreamEvents:input_type -> nexusops.v1.StreamEventsRequest
+	2,  // 12: nexusops.v1.NexusEngine.SubmitWorkflow:output_type -> nexusops.v1.SubmitWorkflowResponse
+	5,  // 13: nexusops.v1.NexusEngine.ListWorkflows:output_type -> nexusops.v1.ListWorkflowsResponse
+	9,  // 14: nexusops.v1.NexusEngine.GetWorkflowStatus:output_type -> nexusops.v1.GetWorkflowStatusResponse
+	8,  // 15: nexusops.v1.NexusEngine.CancelWorkflow:output_type -> nexusops.v1.CancelWorkflowResponse
+	13, // 16: nexusops.v1.NexusEngine.ListTaskAttempts:output_type -> nexusops.v1.ListTaskAttemptsResponse
+	16, // 17: nexusops.v1.NexusEngine.ListTaskAttemptLogs:output_type -> nexusops.v1.ListTaskAttemptLogsResponse
+	18, // 18: nexusops.v1.NexusEngine.StreamEvents:output_type -> nexusops.v1.ExecutionEvent
+	12, // [12:19] is the sub-list for method output_type
+	5,  // [5:12] is the sub-list for method input_type
+	5,  // [5:5] is the sub-list for extension type_name
+	5,  // [5:5] is the sub-list for extension extendee
+	0,  // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_api_proto_nexusops_proto_init() }
@@ -1297,13 +1382,14 @@ func file_api_proto_nexusops_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_api_proto_nexusops_proto_rawDesc), len(file_api_proto_nexusops_proto_rawDesc)),
-			NumEnums:      0,
+			NumEnums:      1,
 			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_api_proto_nexusops_proto_goTypes,
 		DependencyIndexes: file_api_proto_nexusops_proto_depIdxs,
+		EnumInfos:         file_api_proto_nexusops_proto_enumTypes,
 		MessageInfos:      file_api_proto_nexusops_proto_msgTypes,
 	}.Build()
 	File_api_proto_nexusops_proto = out.File

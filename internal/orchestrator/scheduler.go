@@ -10,16 +10,23 @@ import (
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 )
 
+// ExecutionContext identifies one concrete runtime attempt without polluting
+// the immutable task definition passed through the DAG.
+type ExecutionContext struct {
+	WorkflowID string
+	AttemptID  string
+}
+
 // ExecutorFunc executes one task and may stream execution events while it runs.
-type ExecutorFunc func(ctx context.Context, task TaskDef, events chan<- types.ExecutionEvent) types.TaskResult
+type ExecutorFunc func(ctx context.Context, task TaskDef, execution ExecutionContext, events chan<- types.ExecutionEvent) types.TaskResult
 
 // BeforeExecuteFunc runs after capacity is reserved but before task-specific
 // launch preparation begins. Returning an error prevents executor launch.
 type BeforeExecuteFunc func(ctx context.Context, task TaskDef) error
 
 // BeforeLaunchFunc is the final gate before ExecutorFunc may produce external
-// side effects. It may attach runtime-only fields to the task passed onward.
-type BeforeLaunchFunc func(ctx context.Context, task *TaskDef) error
+// side effects. It returns the runtime identity for this concrete attempt.
+type BeforeLaunchFunc func(ctx context.Context, task TaskDef) (ExecutionContext, error)
 
 // TaskResultAction tells Scheduler whether a completed task unlocks the DAG,
 // pauses the run for retry, or terminates the run as a failure.

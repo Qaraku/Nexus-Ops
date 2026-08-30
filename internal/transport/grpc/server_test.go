@@ -184,9 +184,37 @@ func TestGRPC_AttemptAndAttemptLogQueries(t *testing.T) {
 	if err != nil || len(attempts.GetAttempts()) != 1 || attempts.GetAttempts()[0].GetStatus() != "SUCCEEDED" {
 		t.Fatalf("attempt response = %+v, %v", attempts, err)
 	}
-	logs, err := client.ListTaskAttemptLogs(context.Background(), &pb.ListTaskAttemptLogsRequest{AttemptId: attempts.GetAttempts()[0].GetAttemptId(), Limit: 20})
-	if err != nil || len(logs.GetLogs()) == 0 {
-		t.Fatalf("attempt logs = %+v, %v", logs, err)
+	attemptID := attempts.GetAttempts()[0].GetAttemptId()
+	logs, err := client.ListTaskAttemptLogs(context.Background(), &pb.ListTaskAttemptLogsRequest{AttemptId: attemptID, Limit: 2})
+	if err != nil || len(logs.GetLogs()) != 2 {
+		t.Fatalf("attempt tail logs = %+v, %v", logs, err)
+	}
+	if logs.GetLogs()[len(logs.GetLogs())-1].GetKind() != "finish" {
+		t.Fatalf("default attempt log query should include the latest finish event: %+v", logs.GetLogs())
+	}
+	if logs.GetNextCursor() == "" {
+		t.Fatalf("attempt tail logs should expose an older-page cursor: %+v", logs)
+	}
+
+	older, err := client.ListTaskAttemptLogs(context.Background(), &pb.ListTaskAttemptLogsRequest{
+		AttemptId: attemptID, Limit: 2, Cursor: logs.GetNextCursor(),
+	})
+	if err != nil || len(older.GetLogs()) == 0 {
+		t.Fatalf("older attempt logs = %+v, %v", older, err)
+	}
+	if older.GetLogs()[0].GetKind() != "start" {
+		t.Fatalf("backward cursor should reach the attempt start: %+v", older.GetLogs())
+	}
+
+	head, err := client.ListTaskAttemptLogs(context.Background(), &pb.ListTaskAttemptLogsRequest{
+		AttemptId: attemptID, Limit: 2,
+		Direction: pb.TaskLogDirection_TASK_LOG_DIRECTION_FORWARD,
+	})
+	if err != nil || len(head.GetLogs()) != 2 {
+		t.Fatalf("attempt head logs = %+v, %v", head, err)
+	}
+	if head.GetLogs()[0].GetKind() != "start" || head.GetNextCursor() == "" {
+		t.Fatalf("forward attempt log query should start at head and expose next cursor: %+v", head)
 	}
 }
 

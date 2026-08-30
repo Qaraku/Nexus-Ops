@@ -66,6 +66,9 @@ type Store interface {
 	// ListTaskLogs 查询工作流维度的任务日志，按时间升序返回。
 	// limit <= 0 时由实现层应用默认上限，防止无限制扫描。
 	ListTaskLogs(ctx context.Context, workflowID string, limit int) ([]TaskLog, error)
-	// ListTaskAttemptLogs 查询一次 attempt 的日志，保留 stdout/stderr 的 Step 字段。
+	// ListTaskAttemptLogs 保留旧的 head-first 查询语义，供现有内部调用兼容使用。
 	ListTaskAttemptLogs(ctx context.Context, attemptID string, limit int) ([]TaskLog, error)
+	// QueryTaskAttemptLogs 按稳定的 (occurred_at, id) 顺序分页查询一次 attempt。
+	// backward 用于从日志尾部向前排障；forward 用于从日志头部向后浏览。
+	QueryTaskAttemptLogs(ctx context.Context, attemptID string, query TaskLogQuery) (TaskLogPage, error)
 }
