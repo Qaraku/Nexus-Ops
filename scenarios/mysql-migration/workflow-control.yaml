@@ -1,0 +1,14 @@
+name: mysql-migration-control
+tasks:
+  - id: mysql-schema-migration
+    executor: docker
+    image: mysql:8.0
+    script: |
+      set -eu
+      mysql --protocol=TCP -h fixture-db -u fixture -pfixture migration_fixture \
+        -e "ALTER TABLE app_records ADD COLUMN migration_marker VARCHAR(32) NULL"
+      mysql --protocol=TCP -h fixture-db -u fixture -pfixture migration_fixture \
+        -e "INSERT INTO migration_evidence (migration_name, applied_at, applied_by_attempt) VALUES ('add_migration_marker', UTC_TIMESTAMP(6), '${NEXUSOPS_ATTEMPT_ID}')"
+      printf 'MIGRATION_SIDE_EFFECT_COMPLETE attempt=%s\n' "$NEXUSOPS_ATTEMPT_ID"
+      sleep 0
+      printf 'MIGRATION_FINAL_RESULT success\n'

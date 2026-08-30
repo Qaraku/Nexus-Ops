@@ -1,0 +1,60 @@
+name: nextops-mysql-migration
+
+services:
+  engine-db:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: nexus_ops
+      MYSQL_USER: nexus
+      MYSQL_PASSWORD: nexus
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - engine_db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -proot --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  fixture-db:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: migration_fixture
+      MYSQL_USER: fixture
+      MYSQL_PASSWORD: fixture
+      MYSQL_ROOT_PASSWORD: root
+    volumes:
+      - fixture_db_data:/var/lib/mysql
+      - ./mysql/init/001_initial.sql:/docker-entrypoint-initdb.d/001_initial.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -proot --silent"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  engine:
+    build:
+      context: ../..
+      dockerfile: Dockerfile
+    environment:
+      NEXUSOPS_MYSQL_DSN: nexus:nexus@tcp(engine-db:3306)/nexus_ops?parseTime=true&charset=utf8mb4
+    volumes:
+      - ./config.yaml:/etc/nexus-ops/config.yaml:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "${NEXUS_GRPC_PORT:-15051}:50051"
+      - "${NEXUS_HEALTH_PORT:-15086}:8086"
+    depends_on:
+      engine-db:
+        condition: service_healthy
+      fixture-db:
+        condition: service_healthy
+    restart: "no"
+
+volumes:
+  engine_db_data:
+  fixture_db_data:
+
+networks:
+  default:
+    name: nextops-mysql-migration

@@ -1,0 +1,36 @@
+server:
+  grpc_port: 50051
+  ws_port: 8080
+  health_port: 8086
+  log_level: "info"
+
+orchestrator:
+  max_concurrent_tasks: 2
+  max_concurrent_tasks_per_workflow: 1
+  workflow_timeout: "5m"
+  task_timeout: "3m"
+  scheduler_buffer_size: 100
+
+execution:
+  default_executor: docker
+  max_captured_output_bytes: 1048576
+  max_log_bytes_per_attempt: 4194304
+  docker:
+    binary: "docker"
+    default_image: "mysql:8.0"
+    network: "nextops-mysql-migration"
+    memory_limit: "512m"
+    cpu_limit: 1
+    pids_limit: 128
+    workspace_host_path: ""
+    workspace_mount_path: "/workspace"
+    workspace_read_only: true
+    read_only_rootfs: true
+    tmpfs_size: "64m"
+
+webhook:
+  enabled: false
+
+rate_limit:
+  rate: 100
+  burst: 200
