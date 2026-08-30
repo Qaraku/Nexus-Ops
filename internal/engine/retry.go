@@ -18,6 +18,7 @@ type retryPlan struct {
 	workflowID string
 	taskID     string
 	nextRunAt  time.Time
+	delay      time.Duration
 }
 
 func retryAllowed(policy *types.RetryPolicy, attempt repository.TaskAttempt, result types.TaskResult) bool {
@@ -30,7 +31,7 @@ func retryAllowed(policy *types.RetryPolicy, attempt repository.TaskAttempt, res
 	}
 	// Never retry cancelled work or outcomes whose side effects are uncertain.
 	switch kind {
-	case types.TaskFailureCancelled, types.TaskFailureLost, types.TaskFailureAbandoned, types.TaskFailureStatePersistence:
+	case types.TaskFailureCancelled, types.TaskFailureLost, types.TaskFailureStatePersistence:
 		return false
 	}
 	allowed := false
@@ -70,7 +71,7 @@ func (e *Engine) retryPlanFor(task orchestrator.TaskDef, attempt repository.Task
 	if deadline != nil && !deadline.After(next) {
 		return retryPlan{}, 0, false, nil
 	}
-	return retryPlan{taskID: task.ID, nextRunAt: next}, delay, true, nil
+	return retryPlan{taskID: task.ID, nextRunAt: next, delay: delay}, delay, true, nil
 }
 
 // retryDelay implements bounded exponential backoff. attemptNumber is the

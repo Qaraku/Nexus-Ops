@@ -39,23 +39,23 @@ func (e *Engine) recoverWorkflow(ctx context.Context, workflow repository.Workfl
 	if err != nil {
 		return err
 	}
-	var recoveryReasons []string
 	for _, attempt := range activeAttempts {
 		if attempt.EngineInstanceID == e.instanceID {
 			// A repeated Recover call must not treat attempts owned by this Engine as stale.
 			return nil
 		}
-		if err := e.abandonOldAttempt(ctx, attempt); err != nil {
+	}
+	if len(activeAttempts) > 0 {
+		terminalReason, err := e.recoverActiveAttempts(ctx, workflow, activeAttempts)
+		if err != nil {
 			return err
 		}
-		if attempt.Status == types.TaskAttemptLaunchPending {
-			recoveryReasons = append(recoveryReasons, fmt.Sprintf("attempt %s abandoned before process launch", attempt.AttemptID))
-		} else {
-			recoveryReasons = append(recoveryReasons, fmt.Sprintf("attempt %s lost after launch was authorized", attempt.AttemptID))
+		if terminalReason != "" {
+			if err := e.settleRetryWaits(workflow.WorkflowID, types.WorkflowFailed, "recovery: "+terminalReason); err != nil {
+				return err
+			}
+			return e.transitionWorkflowStatusWithRetry(workflow.WorkflowID, types.WorkflowFailed, "recovery: "+terminalReason)
 		}
-	}
-	if len(recoveryReasons) > 0 {
-		return e.transitionWorkflowStatusWithRetry(workflow.WorkflowID, types.WorkflowFailed, "recovery: "+joinRecoveryReasons(recoveryReasons))
 	}
 
 	workflow, err = e.stateStore.GetWorkflow(ctx, workflow.WorkflowID)
@@ -112,6 +112,11 @@ func (e *Engine) recoverWorkflow(ctx context.Context, workflow repository.Workfl
 		}
 	}
 	if len(retryPlans) > 0 {
+		if workflow.Status == types.WorkflowPending {
+			if err := e.transitionWorkflowStatusWithRetry(workflow.WorkflowID, types.WorkflowRunning, ""); err != nil {
+				return err
+			}
+		}
 		e.scheduleRetryPlans(retryPlans)
 		return nil
 	}
@@ -130,12 +135,79 @@ func (e *Engine) recoverWorkflow(ctx context.Context, workflow repository.Workfl
 	return nil
 }
 
-func (e *Engine) abandonOldAttempt(ctx context.Context, attempt repository.TaskAttempt) error {
+// recoverActiveAttempts resolves stale active attempts before deciding whether
+// the workflow can continue. A single LOST or non-retryable ABANDONED attempt
+// makes the whole workflow terminal, so no retry wait may survive it.
+func (e *Engine) recoverActiveAttempts(ctx context.Context, workflow repository.Workflow, attempts []repository.TaskAttempt) (string, error) {
+	definition, err := e.stateStore.GetWorkflowDefinition(ctx, workflow.WorkflowID)
+	if err != nil {
+		if err := e.resolveRecoveredAttempts(ctx, attempts, nil); err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("definition snapshot unavailable: %v", err), nil
+	}
+	tasks := make(map[string]orchestrator.TaskDef, len(definition.Tasks))
+	for _, task := range definition.Tasks {
+		tasks[task.TaskID] = orchestrator.TaskDef{ID: task.TaskID, Retry: task.Retry}
+	}
+
+	plans := make(map[string]retryPlan, len(attempts))
+	var reasons []string
+	for _, attempt := range attempts {
+		if attempt.Status != types.TaskAttemptLaunchPending {
+			reasons = append(reasons, fmt.Sprintf("attempt %s lost after launch was authorized", attempt.AttemptID))
+			continue
+		}
+		task, ok := tasks[attempt.TaskID]
+		if !ok {
+			reasons = append(reasons, fmt.Sprintf("attempt %s has no task definition", attempt.AttemptID))
+			continue
+		}
+		plan, _, retryable, err := e.retryPlanFor(task, attempt, types.TaskResult{
+			TaskID:      attempt.TaskID,
+			FailureKind: types.TaskFailureAbandoned,
+		}, workflow.DeadlineAt)
+		if err != nil {
+			reasons = append(reasons, fmt.Sprintf("attempt %s has invalid abandoned retry policy: %v", attempt.AttemptID, err))
+			continue
+		}
+		if !retryable {
+			reasons = append(reasons, fmt.Sprintf("attempt %s abandoned before process launch is not retryable", attempt.AttemptID))
+			continue
+		}
+		plans[attempt.AttemptID] = plan
+	}
+
+	if len(reasons) > 0 {
+		if err := e.resolveRecoveredAttempts(ctx, attempts, nil); err != nil {
+			return "", err
+		}
+		return joinRecoveryReasons(reasons), nil
+	}
+	for _, attempt := range attempts {
+		plan := plans[attempt.AttemptID]
+		if err := e.resolveRecoveredAttempt(ctx, attempt, &plan); err != nil {
+			return "", err
+		}
+	}
+	return "", nil
+}
+
+func (e *Engine) resolveRecoveredAttempts(ctx context.Context, attempts []repository.TaskAttempt, plan *retryPlan) error {
+	for _, attempt := range attempts {
+		if err := e.resolveRecoveredAttempt(ctx, attempt, plan); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (e *Engine) resolveRecoveredAttempt(ctx context.Context, attempt repository.TaskAttempt, retry *retryPlan) error {
 	task, err := e.getWorkflowTask(ctx, attempt.WorkflowID, attempt.TaskID)
 	if err != nil {
 		return err
 	}
-	now := time.Now().UTC()
+	now := e.nowUTC()
 	attemptStatus := types.TaskAttemptLost
 	failureKind := types.TaskFailureLost
 	reason := "recovery: previous Engine exited after launch was authorized; execution result is unknown and may have side effects"
@@ -161,16 +233,21 @@ func (e *Engine) abandonOldAttempt(ctx context.Context, attempt repository.TaskA
 		if task.Status == types.TaskSucceeded || task.Status == types.TaskFailed || task.Status == types.TaskCancelled {
 			return nil
 		}
-		_, err := tx.TransitionTaskStatus(txCtx, repository.TaskStatusTransition{
-			WorkflowID:      task.WorkflowID,
-			TaskID:          task.TaskID,
-			ExpectedVersion: task.Version,
-			ToStatus:        types.TaskFailed,
-			CurrentStep:     "recovery-" + string(attemptStatus),
-			Error:           reason,
-			FinishedAt:      &now,
-			UpdatedAt:       now,
-		})
+		transition := repository.TaskStatusTransition{
+			WorkflowID: task.WorkflowID, TaskID: task.TaskID, ExpectedVersion: task.Version,
+			ToStatus: types.TaskFailed, CurrentStep: "recovery-" + string(attemptStatus),
+			Error: reason, FinishedAt: &now, UpdatedAt: now,
+		}
+		if retry != nil && attemptStatus == types.TaskAttemptAbandoned {
+			transition.ToStatus = types.TaskWaitingRetry
+			transition.CurrentStep = "recovery-abandoned-retry-wait"
+			transition.FinishedAt = nil
+			transition.NextRunAt = &retry.nextRunAt
+			transition.NextAttemptNumber = attempt.AttemptNumber + 1
+			transition.RetryFailureKind = failureKind
+			transition.RetryDelay = retry.delay
+		}
+		_, err := tx.TransitionTaskStatus(txCtx, transition)
 		return err
 	})
 }

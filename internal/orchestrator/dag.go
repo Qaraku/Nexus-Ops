@@ -132,6 +132,7 @@ func validateRetryPolicy(taskID string, policy *types.RetryPolicy) error {
 		types.TaskFailureExitNonZero: true,
 		types.TaskFailureTimeout:     true,
 		types.TaskFailureExecution:   true,
+		types.TaskFailureAbandoned:   true,
 	}
 	if policy.MaxAttempts > 1 && len(policy.RetryOn) == 0 {
 		return fmt.Errorf("orchestrator: task %q retry_on is required when max_attempts is greater than 1", taskID)
