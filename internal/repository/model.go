@@ -58,6 +58,8 @@ type WorkflowDefinition struct {
 type WorkflowTaskDefinition struct {
 	WorkflowID string
 	TaskID     string
+	WorkingDir string
+	Env        map[string]string
 	Script     string
 	Timeout    *time.Duration
 	DependsOn  []string

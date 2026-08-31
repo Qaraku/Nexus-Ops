@@ -181,6 +181,12 @@ func NewWithStore(cfg config.OrchestratorConfig, logger *slog.Logger, stateStore
 
 // SubmitWorkflow validates and persists a workflow definition, then starts it asynchronously.
 func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, error) {
+	return e.SubmitWorkflowWithBaseDir(ctx, yamlData, "")
+}
+
+// SubmitWorkflowWithBaseDir resolves relative Local working directories against
+// an explicit, submitter-provided server-visible directory before persistence.
+func (e *Engine) SubmitWorkflowWithBaseDir(ctx context.Context, yamlData []byte, baseDir string) (string, error) {
 	if e.stateStore == nil {
 		return "", errStateStoreNotConfigured
 	}
@@ -200,7 +206,7 @@ func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, e
 	if err != nil {
 		return "", fmt.Errorf("engine: %w", err)
 	}
-	if err := e.execution.resolve(dag); err != nil {
+	if err := e.execution.resolve(dag, baseDir); err != nil {
 		return "", err
 	}
 	if err := e.validateWorkflowRetryBudget(dag); err != nil {
@@ -688,6 +694,8 @@ func workflowDefinitionFromDAG(workflowID string, sourceYAML []byte, dag *orches
 		definition.Tasks = append(definition.Tasks, repository.WorkflowTaskDefinition{
 			WorkflowID: workflowID,
 			TaskID:     task.ID,
+			WorkingDir: task.WorkingDir,
+			Env:        cloneTaskEnv(task.Env),
 			Script:     task.Script,
 			Timeout:    timeout,
 			DependsOn:  dependsOn,
@@ -736,6 +744,17 @@ func cloneRetryPolicy(policy *types.RetryPolicy) *types.RetryPolicy {
 	cloned.RetryOn = append([]types.TaskFailureKind(nil), policy.RetryOn...)
 	cloned.RetryExitCodes = append([]int(nil), policy.RetryExitCodes...)
 	return &cloned
+}
+
+func cloneTaskEnv(env map[string]string) map[string]string {
+	if env == nil {
+		return nil
+	}
+	cloned := make(map[string]string, len(env))
+	for key, value := range env {
+		cloned[key] = value
+	}
+	return cloned
 }
 
 func retryBackoff(attempt int) time.Duration {

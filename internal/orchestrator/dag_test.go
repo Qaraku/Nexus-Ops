@@ -170,3 +170,37 @@ tasks:
 		t.Fatal("expected unknown dependency error, got nil")
 	}
 }
+
+func TestParseWorkflow_TaskExecutionContext(t *testing.T) {
+	dag, err := ParseWorkflow([]byte(`
+name: execution-context
+tasks:
+  - id: task
+    working_dir: ./runbook
+    env:
+      FOO: bar
+      EMPTY: ""
+    script: ./run.sh
+`))
+	if err != nil {
+		t.Fatalf("ParseWorkflow() error: %v", err)
+	}
+	task := dag.Nodes["task"].Task
+	if task.WorkingDir != "./runbook" || task.Env["FOO"] != "bar" {
+		t.Fatalf("execution context = working_dir %q env %#v", task.WorkingDir, task.Env)
+	}
+	if value, ok := task.Env["EMPTY"]; !ok || value != "" {
+		t.Fatalf("empty env value = %q, present=%v", value, ok)
+	}
+}
+
+func TestParseWorkflow_RejectsReservedExecutionIdentityEnv(t *testing.T) {
+	for _, key := range []string{EnvWorkflowID, EnvTaskID, EnvAttemptID} {
+		t.Run(key, func(t *testing.T) {
+			_, err := ParseWorkflow([]byte("name: reserved\ntasks:\n  - id: task\n    env:\n      " + key + ": user\n    script: true\n"))
+			if err == nil || !strings.Contains(err.Error(), "reserved for execution identity") {
+				t.Fatalf("ParseWorkflow() error = %v, want reserved identity rejection", err)
+			}
+		})
+	}
+}

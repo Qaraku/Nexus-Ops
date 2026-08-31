@@ -155,11 +155,11 @@ INSERT INTO workflow_definitions (
 ) VALUES (?, ?, ?, ?)`
 
 	queryCreateWorkflowTaskDefinition = `
-INSERT INTO workflow_task_definitions (
-	workflow_id, task_id, script, executor, image, timeout_ns,
-	retry_max_attempts, retry_initial_backoff_ns, retry_max_backoff_ns,
-	retry_multiplier, retry_jitter, retry_on_json, retry_exit_codes_json
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	INSERT INTO workflow_task_definitions (
+		workflow_id, task_id, script, executor, image, working_dir, env_json, timeout_ns,
+		retry_max_attempts, retry_initial_backoff_ns, retry_max_backoff_ns,
+		retry_multiplier, retry_jitter, retry_on_json, retry_exit_codes_json
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	queryCreateWorkflowTaskDependency = `
 INSERT INTO workflow_task_dependencies (
@@ -172,8 +172,8 @@ FROM workflow_definitions
 WHERE workflow_id = ?`
 
 	querySelectWorkflowTaskDefinitions = `
-SELECT workflow_id, task_id, script, executor, image, timeout_ns,
-	retry_max_attempts, retry_initial_backoff_ns, retry_max_backoff_ns,
+	SELECT workflow_id, task_id, script, executor, image, working_dir, env_json, timeout_ns,
+		retry_max_attempts, retry_initial_backoff_ns, retry_max_backoff_ns,
 	retry_multiplier, retry_jitter, retry_on_json, retry_exit_codes_json
 FROM workflow_task_definitions
 WHERE workflow_id = ?
@@ -1053,12 +1053,18 @@ func (s *Store) saveWorkflowDefinition(ctx context.Context, exec sqlExecutor, de
 		if err != nil {
 			return err
 		}
+		envJSON, err := taskEnvJSON(task.Env)
+		if err != nil {
+			return fmt.Errorf("mysql store: encode env for %q: %w", task.TaskID, err)
+		}
 		if _, err := exec.ExecContext(ctx, queryCreateWorkflowTaskDefinition,
 			task.WorkflowID,
 			task.TaskID,
 			task.Script,
 			string(task.Executor),
 			task.Image,
+			task.WorkingDir,
+			envJSON,
 			timeoutNS,
 			retryValues.maxAttempts,
 			retryValues.initialBackoff,
@@ -1320,6 +1326,7 @@ func (s *Store) getWorkflowDefinition(ctx context.Context, exec sqlExecutor, wor
 	for rows.Next() {
 		var (
 			task             repository.WorkflowTaskDefinition
+			envJSON          sql.NullString
 			timeoutNS        sql.NullInt64
 			maxAttempts      sql.NullInt64
 			initialBackoffNS sql.NullInt64
@@ -1330,11 +1337,16 @@ func (s *Store) getWorkflowDefinition(ctx context.Context, exec sqlExecutor, wor
 			exitCodesJSON    sql.NullString
 		)
 		if err := rows.Scan(
-			&task.WorkflowID, &task.TaskID, &task.Script, &task.Executor, &task.Image, &timeoutNS,
+			&task.WorkflowID, &task.TaskID, &task.Script, &task.Executor, &task.Image, &task.WorkingDir, &envJSON, &timeoutNS,
 			&maxAttempts, &initialBackoffNS, &maxBackoffNS, &multiplier, &jitter,
 			&retryOnJSON, &exitCodesJSON,
 		); err != nil {
 			return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: scan workflow task definition: %w", err)
+		}
+		if envJSON.Valid && envJSON.String != "" {
+			if err := json.Unmarshal([]byte(envJSON.String), &task.Env); err != nil {
+				return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: decode env for %q: %w", task.TaskID, err)
+			}
 		}
 		if timeoutNS.Valid {
 			timeout := time.Duration(timeoutNS.Int64)
@@ -1745,6 +1757,17 @@ type retryColumns struct {
 	jitter         any
 	retryOn        any
 	exitCodes      any
+}
+
+func taskEnvJSON(env map[string]string) (any, error) {
+	if len(env) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(env)
+	if err != nil {
+		return nil, err
+	}
+	return string(encoded), nil
 }
 
 func retryPolicyColumns(policy *types.RetryPolicy) (retryColumns, error) {

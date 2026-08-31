@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"os/exec"
+	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,7 +80,7 @@ func (e *DockerExecutor) Execute(ctx context.Context, task orchestrator.TaskDef,
 	}
 
 	cmd := exec.Command(e.config.Binary, args...)
-	cmd.Env = append(os.Environ(), executionIdentityEnv(task.ID, execution)...)
+	cmd.Env = childProcessEnv(nil, task.ID, execution)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -192,6 +192,9 @@ func (e *DockerExecutor) runArgs(task orchestrator.TaskDef, execution orchestrat
 	if e.config.CPULimit < 0 || e.config.PidsLimit < 0 {
 		return nil, "", errors.New("executor: Docker resource limits must not be negative")
 	}
+	if task.WorkingDir != "" && !path.IsAbs(task.WorkingDir) {
+		return nil, "", errors.New("executor: Docker task working_dir must be absolute after resolution")
+	}
 	containerName := dockerContainerName(task.ID, execution)
 	args := []string{
 		"run", "--rm", "--init", "--name", containerName,
@@ -224,9 +227,16 @@ func (e *DockerExecutor) runArgs(task orchestrator.TaskDef, execution orchestrat
 		if e.config.WorkspaceReadOnly {
 			mount += ",readonly"
 		}
-		args = append(args, "--mount", mount, "--workdir", e.config.WorkspaceMountPath)
+		args = append(args, "--mount", mount)
 	}
-	for _, item := range executionIdentityEnv(task.ID, execution) {
+	workingDir := task.WorkingDir
+	if workingDir == "" && e.config.WorkspaceHostPath != "" {
+		workingDir = e.config.WorkspaceMountPath
+	}
+	if workingDir != "" {
+		args = append(args, "--workdir", workingDir)
+	}
+	for _, item := range taskExecutionEnv(task.Env, task.ID, execution) {
 		args = append(args, "--env", item)
 	}
 	args = append(args, image, "bash", "-c", task.Script)
@@ -274,14 +284,6 @@ func ValidateDockerImage(image string) bool {
 		return false
 	}
 	return !strings.ContainsAny(image, " \t\r\n")
-}
-
-func executionIdentityEnv(taskID string, execution orchestrator.ExecutionContext) []string {
-	return []string{
-		"NEXUSOPS_WORKFLOW_ID=" + execution.WorkflowID,
-		"NEXUSOPS_TASK_ID=" + taskID,
-		"NEXUSOPS_ATTEMPT_ID=" + execution.AttemptID,
-	}
 }
 
 func (e *DockerExecutor) captureLimit() int {

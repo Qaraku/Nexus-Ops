@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	ncli "github.com/nexus-ops/nexus-ops/internal/cli"
@@ -118,6 +119,11 @@ func submitCmd() *cobra.Command {
 				f.Error(fmt.Sprintf("Failed to read file: %v", err))
 				return err
 			}
+			workflowPath, err := filepath.Abs(args[0])
+			if err != nil {
+				f.Error(fmt.Sprintf("Failed to resolve workflow path: %v", err))
+				return err
+			}
 
 			// 建立 gRPC 连接。
 			client, err := ncli.Dial(serverAddr)
@@ -128,7 +134,7 @@ func submitCmd() *cobra.Command {
 			defer client.Close()
 
 			// 提交工作流。
-			id, status, err := client.SubmitWorkflow(cmd.Context(), data)
+			id, status, err := client.SubmitWorkflowWithBaseDir(cmd.Context(), data, filepath.Dir(workflowPath))
 			if err != nil {
 				f.Error(fmt.Sprintf("Submit failed: %v", err))
 				return err

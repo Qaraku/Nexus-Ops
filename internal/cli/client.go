@@ -57,8 +57,15 @@ func (c *Client) Close() error {
 
 // SubmitWorkflow 提交 YAML 工作流内容到服务端。
 func (c *Client) SubmitWorkflow(ctx context.Context, yamlData []byte) (id string, status string, err error) {
+	return c.SubmitWorkflowWithBaseDir(ctx, yamlData, "")
+}
+
+// SubmitWorkflowWithBaseDir supplies the server-visible directory used to
+// resolve relative working_dir values for Local tasks.
+func (c *Client) SubmitWorkflowWithBaseDir(ctx context.Context, yamlData []byte, baseDir string) (id string, status string, err error) {
 	resp, err := c.engine.SubmitWorkflow(ctx, &pb.SubmitWorkflowRequest{
-		WorkflowYaml: string(yamlData),
+		WorkflowYaml:    string(yamlData),
+		WorkflowBaseDir: baseDir,
 	})
 	if err != nil {
 		return "", "", fmt.Errorf("submit workflow: %w", err)

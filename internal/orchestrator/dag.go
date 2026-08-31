@@ -11,13 +11,27 @@ import (
 
 // TaskDef is one user-defined workflow task parsed from the submitted definition.
 type TaskDef struct {
-	ID        string             `yaml:"id"`
-	Script    string             `yaml:"script"`               // Shell command to execute.
-	Timeout   *time.Duration     `yaml:"timeout,omitempty"`    // Optional task-level timeout override.
-	DependsOn []string           `yaml:"depends_on,omitempty"` // Upstream task IDs that must finish first.
-	Retry     *types.RetryPolicy `yaml:"retry,omitempty"`      // Automatic retry is disabled when omitted.
-	Executor  types.TaskExecutor `yaml:"executor,omitempty"`   // Resolved and frozen before persistence when omitted.
-	Image     string             `yaml:"image,omitempty"`      // Optional Docker image override.
+	ID         string             `yaml:"id"`
+	WorkingDir string             `yaml:"working_dir,omitempty"` // Local host path or Docker container path.
+	Env        map[string]string  `yaml:"env,omitempty"`         // Task-local child process environment overrides.
+	Script     string             `yaml:"script"`                // Shell command to execute.
+	Timeout    *time.Duration     `yaml:"timeout,omitempty"`     // Optional task-level timeout override.
+	DependsOn  []string           `yaml:"depends_on,omitempty"`  // Upstream task IDs that must finish first.
+	Retry      *types.RetryPolicy `yaml:"retry,omitempty"`       // Automatic retry is disabled when omitted.
+	Executor   types.TaskExecutor `yaml:"executor,omitempty"`    // Resolved and frozen before persistence when omitted.
+	Image      string             `yaml:"image,omitempty"`       // Optional Docker image override.
+}
+
+const (
+	EnvWorkflowID = "NEXUSOPS_WORKFLOW_ID"
+	EnvTaskID     = "NEXUSOPS_TASK_ID"
+	EnvAttemptID  = "NEXUSOPS_ATTEMPT_ID"
+)
+
+var reservedExecutionEnv = map[string]struct{}{
+	EnvWorkflowID: {},
+	EnvTaskID:     {},
+	EnvAttemptID:  {},
 }
 
 // WorkflowDef is the top-level user workflow definition.
@@ -65,6 +79,12 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 		if strings.TrimSpace(t.Script) == "" {
 			return nil, fmt.Errorf("orchestrator: task %q missing script", t.ID)
 		}
+		if strings.ContainsRune(t.WorkingDir, '\x00') {
+			return nil, fmt.Errorf("orchestrator: task %q working_dir contains NUL", t.ID)
+		}
+		if err := validateTaskEnv(t.ID, t.Env); err != nil {
+			return nil, err
+		}
 		if t.Timeout != nil && *t.Timeout <= 0 {
 			return nil, fmt.Errorf("orchestrator: task %q has invalid timeout %s", t.ID, t.Timeout.String())
 		}
@@ -95,6 +115,21 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 	}
 
 	return dag, nil
+}
+
+func validateTaskEnv(taskID string, env map[string]string) error {
+	for key, value := range env {
+		if key == "" || strings.ContainsAny(key, "=\x00") {
+			return fmt.Errorf("orchestrator: task %q env key %q is invalid", taskID, key)
+		}
+		if strings.ContainsRune(value, '\x00') {
+			return fmt.Errorf("orchestrator: task %q env %q contains NUL", taskID, key)
+		}
+		if _, reserved := reservedExecutionEnv[key]; reserved {
+			return fmt.Errorf("orchestrator: task %q env %q is reserved for execution identity", taskID, key)
+		}
+	}
+	return nil
 }
 
 const (

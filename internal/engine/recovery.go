@@ -355,13 +355,15 @@ func dagFromDefinition(definition repository.WorkflowDefinition) (*orchestrator.
 			timeout = &value
 		}
 		tasks = append(tasks, orchestrator.TaskDef{
-			ID:        task.TaskID,
-			Script:    task.Script,
-			Timeout:   timeout,
-			DependsOn: append([]string(nil), task.DependsOn...),
-			Retry:     cloneRetryPolicy(task.Retry),
-			Executor:  task.Executor,
-			Image:     task.Image,
+			ID:         task.TaskID,
+			WorkingDir: task.WorkingDir,
+			Env:        cloneTaskEnv(task.Env),
+			Script:     task.Script,
+			Timeout:    timeout,
+			DependsOn:  append([]string(nil), task.DependsOn...),
+			Retry:      cloneRetryPolicy(task.Retry),
+			Executor:   task.Executor,
+			Image:      task.Image,
 		})
 	}
 	return orchestrator.BuildDAG(orchestrator.WorkflowDef{Tasks: tasks})

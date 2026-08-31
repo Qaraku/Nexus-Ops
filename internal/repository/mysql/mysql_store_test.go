@@ -236,6 +236,79 @@ func TestTransitionTaskAttemptSuccess(t *testing.T) {
 	}
 }
 
+func TestWorkflowDefinitionPersistsTaskExecutionContext(t *testing.T) {
+	t.Parallel()
+
+	createdAt := time.Date(2026, 8, 31, 8, 0, 0, 0, time.UTC)
+	store, mock, cleanup := newMockStore(t)
+	defer cleanup()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryCreateWorkflowDefinition)).
+		WithArgs("wf-context", "hash", []byte("source"), createdAt).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(regexp.QuoteMeta(queryCreateWorkflowTaskDefinition)).
+		WithArgs(
+			"wf-context", "task", "./run.sh", "local", "", "/opt/runbook", `{"FOO":"bar","MODE":"failure"}`,
+			nil, nil, nil, nil, nil, nil, nil, nil,
+		).
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
+	err := store.SaveWorkflowDefinition(context.Background(), repository.WorkflowDefinition{
+		WorkflowID:     "wf-context",
+		DefinitionHash: "hash",
+		SourceYAML:     []byte("source"),
+		CreatedAt:      createdAt,
+		Tasks: []repository.WorkflowTaskDefinition{{
+			WorkflowID: "wf-context",
+			TaskID:     "task",
+			WorkingDir: "/opt/runbook",
+			Env:        map[string]string{"MODE": "failure", "FOO": "bar"},
+			Script:     "./run.sh",
+			Executor:   types.TaskExecutorLocal,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("SaveWorkflowDefinition() error: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations not met: %v", err)
+	}
+}
+
+func TestWorkflowDefinitionLoadsTaskExecutionContext(t *testing.T) {
+	t.Parallel()
+
+	createdAt := time.Date(2026, 8, 31, 8, 0, 0, 0, time.UTC)
+	store, mock, cleanup := newMockStore(t)
+	defer cleanup()
+
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectWorkflowDefinition)).
+		WithArgs("wf-context").
+		WillReturnRows(sqlmock.NewRows([]string{"workflow_id", "definition_hash", "source_yaml", "created_at"}).
+			AddRow("wf-context", "hash", []byte("source"), createdAt))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectWorkflowTaskDefinitions)).
+		WithArgs("wf-context").
+		WillReturnRows(sqlmock.NewRows(workflowTaskDefinitionColumns()).
+			AddRow(
+				"wf-context", "task", "./run.sh", "local", "", "/opt/runbook", `{"MODE":"failure"}`,
+				nil, nil, nil, nil, nil, nil, nil, nil,
+			))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectWorkflowTaskDependencies)).
+		WithArgs("wf-context").
+		WillReturnRows(sqlmock.NewRows([]string{"task_id", "depends_on_task_id"}))
+
+	definition, err := store.GetWorkflowDefinition(context.Background(), "wf-context")
+	if err != nil {
+		t.Fatalf("GetWorkflowDefinition() error: %v", err)
+	}
+	if len(definition.Tasks) != 1 || definition.Tasks[0].WorkingDir != "/opt/runbook" || definition.Tasks[0].Env["MODE"] != "failure" {
+		t.Fatalf("loaded task execution context = %+v", definition.Tasks)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sql expectations not met: %v", err)
+	}
+}
+
 func newMockStore(t *testing.T, opts ...Option) (*Store, sqlmock.Sqlmock, func()) {
 	t.Helper()
 
@@ -306,5 +379,25 @@ func taskAttemptColumns() []string {
 		"recovered_at",
 		"recovery_reason",
 		"updated_at",
+	}
+}
+
+func workflowTaskDefinitionColumns() []string {
+	return []string{
+		"workflow_id",
+		"task_id",
+		"script",
+		"executor",
+		"image",
+		"working_dir",
+		"env_json",
+		"timeout_ns",
+		"retry_max_attempts",
+		"retry_initial_backoff_ns",
+		"retry_max_backoff_ns",
+		"retry_multiplier",
+		"retry_jitter",
+		"retry_on_json",
+		"retry_exit_codes_json",
 	}
 }

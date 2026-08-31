@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
+	"path/filepath"
+	"strings"
 
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/executor"
@@ -82,7 +85,7 @@ func (x *taskExecution) registerBuiltinExecutors() error {
 
 // resolve freezes the effective executor/image into the parsed DAG before the
 // workflow definition is persisted.
-func (x *taskExecution) resolve(dag *orchestrator.DAG) error {
+func (x *taskExecution) resolve(dag *orchestrator.DAG, localBaseDir string) error {
 	if dag == nil {
 		return errors.New("engine: workflow DAG is required")
 	}
@@ -98,7 +101,61 @@ func (x *taskExecution) resolve(dag *orchestrator.DAG) error {
 		if err := x.registry.Resolve(task.Executor, task); err != nil {
 			return fmt.Errorf("engine: task %q executor %q: %w", task.ID, task.Executor, err)
 		}
+		switch task.Executor {
+		case types.TaskExecutorLocal:
+			if err := resolveLocalWorkingDir(task, localBaseDir); err != nil {
+				return fmt.Errorf("engine: task %q executor %q: %w", task.ID, task.Executor, err)
+			}
+		case types.TaskExecutorDocker:
+			if err := x.resolveDockerWorkingDir(task); err != nil {
+				return fmt.Errorf("engine: task %q executor %q: %w", task.ID, task.Executor, err)
+			}
+		}
 	}
+	return nil
+}
+
+func resolveLocalWorkingDir(task *orchestrator.TaskDef, baseDir string) error {
+	if task.WorkingDir == "" {
+		return nil
+	}
+	if filepath.IsAbs(task.WorkingDir) {
+		task.WorkingDir = filepath.Clean(task.WorkingDir)
+		return nil
+	}
+	if baseDir == "" {
+		return errors.New("relative working_dir requires an explicit workflow base directory")
+	}
+	if !filepath.IsAbs(baseDir) {
+		return errors.New("workflow base directory must be absolute")
+	}
+	task.WorkingDir = filepath.Clean(filepath.Join(baseDir, task.WorkingDir))
+	return nil
+}
+
+func (x *taskExecution) resolveDockerWorkingDir(task *orchestrator.TaskDef) error {
+	if task.WorkingDir == "" {
+		return nil
+	}
+	if path.IsAbs(task.WorkingDir) {
+		task.WorkingDir = path.Clean(task.WorkingDir)
+		return nil
+	}
+	if x.cfg.Docker.WorkspaceHostPath == "" {
+		return errors.New("relative working_dir requires a configured Docker workspace mount")
+	}
+	if !filepath.IsAbs(x.cfg.Docker.WorkspaceHostPath) {
+		return errors.New("Docker workspace host path must be absolute")
+	}
+	mountPath := dockerWorkspaceMountPath(x.cfg.Docker.WorkspaceMountPath)
+	if !path.IsAbs(mountPath) {
+		return errors.New("Docker workspace mount path must be absolute")
+	}
+	relative := path.Clean(task.WorkingDir)
+	if relative == ".." || strings.HasPrefix(relative, "../") {
+		return errors.New("relative working_dir must stay within the Docker workspace mount")
+	}
+	task.WorkingDir = path.Join(mountPath, relative)
 	return nil
 }
 

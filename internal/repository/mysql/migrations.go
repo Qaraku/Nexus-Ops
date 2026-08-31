@@ -23,6 +23,9 @@ var migration0003 string
 //go:embed migrations/0004_task_executor.sql
 var migration0004 string
 
+//go:embed migrations/0005_task_execution_context.sql
+var migration0005 string
+
 type schemaMigration struct {
 	version string
 	sql     string
@@ -33,6 +36,7 @@ var schemaMigrations = []schemaMigration{
 	{version: "0002_attempts_and_definitions", sql: migration0002},
 	{version: "0003_task_retry", sql: migration0003},
 	{version: "0004_task_executor", sql: migration0004},
+	{version: "0005_task_execution_context", sql: migration0005},
 }
 
 const createSchemaMigrationsTable = `

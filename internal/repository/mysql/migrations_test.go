@@ -43,3 +43,12 @@ func TestTaskExecutorMigrationFreezesBackendAndImage(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskExecutionContextMigrationPersistsWorkingDirAndEnv(t *testing.T) {
+	joined := strings.Join(splitMigrationStatements(migration0005), "\n")
+	for _, required := range []string{"working_dir", "env_json", "workflow_task_definitions"} {
+		if !strings.Contains(joined, required) {
+			t.Fatalf("0005 migration does not persist %q", required)
+		}
+	}
+}

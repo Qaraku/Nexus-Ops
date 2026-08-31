@@ -120,6 +120,49 @@ func TestCmdExecutor_ExposesExecutionIdentityEnvironment(t *testing.T) {
 	}
 }
 
+func TestCmdExecutor_UsesTaskWorkingDirAndIsolatedEnvironment(t *testing.T) {
+	workingDir := t.TempDir()
+	t.Setenv("NEXUSOPS_TEST_MODE", "server")
+	exec := New("task", slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	run := func(taskID, value string) types.TaskResult {
+		return exec.Execute(context.Background(), orchestrator.TaskDef{
+			ID:         taskID,
+			WorkingDir: workingDir,
+			Env:        map[string]string{"NEXUSOPS_TEST_MODE": value},
+			Script:     `printf '%s|%s' "$PWD" "$NEXUSOPS_TEST_MODE"`,
+		}, orchestrator.ExecutionContext{WorkflowID: "wf-1", AttemptID: "att-" + taskID}, make(chan types.ExecutionEvent, 8))
+	}
+
+	first := run("first", "one")
+	second := run("second", "two")
+	if !first.Success || strings.TrimSpace(first.Output) != workingDir+"|one" {
+		t.Fatalf("first execution = %+v, want cwd/env %s|one", first, workingDir)
+	}
+	if !second.Success || strings.TrimSpace(second.Output) != workingDir+"|two" {
+		t.Fatalf("second execution = %+v, want cwd/env %s|two", second, workingDir)
+	}
+	if got := os.Getenv("NEXUSOPS_TEST_MODE"); got != "server" {
+		t.Fatalf("global environment = %q, want server", got)
+	}
+}
+
+func TestCmdExecutor_TaskEnvCannotOverrideExecutionIdentity(t *testing.T) {
+	exec := New("task", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	result := exec.Execute(context.Background(), orchestrator.TaskDef{
+		ID: "task",
+		Env: map[string]string{
+			orchestrator.EnvWorkflowID: "user-workflow",
+			orchestrator.EnvTaskID:     "user-task",
+			orchestrator.EnvAttemptID:  "user-attempt",
+		},
+		Script: `printf '%s/%s/%s' "$NEXUSOPS_WORKFLOW_ID" "$NEXUSOPS_TASK_ID" "$NEXUSOPS_ATTEMPT_ID"`,
+	}, orchestrator.ExecutionContext{WorkflowID: "wf-real", AttemptID: "att-real"}, make(chan types.ExecutionEvent, 8))
+	if !result.Success || strings.TrimSpace(result.Output) != "wf-real/task/att-real" {
+		t.Fatalf("execution identity output = %q (success=%v, error=%s)", result.Output, result.Success, result.Error)
+	}
+}
+
 func TestCmdExecutor_UsesStandardShellWhenPathIsEmpty(t *testing.T) {
 	t.Setenv("PATH", "")
 	exec := New("task", slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -186,7 +229,14 @@ esac
 		MaxCapturedOutputBytes: 128,
 	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	result := exec.Execute(context.Background(), orchestrator.TaskDef{
-		ID: "task", Image: "bash:5.2", Script: "printf hello",
+		ID:         "task",
+		Image:      "bash:5.2",
+		WorkingDir: "/workspace/runbook",
+		Env: map[string]string{
+			"FOO":                     "bar",
+			orchestrator.EnvAttemptID: "user-attempt",
+		},
+		Script: "printf hello",
 	}, orchestrator.ExecutionContext{WorkflowID: "wf-1", AttemptID: "att-1"}, events)
 	if !result.Success || strings.TrimSpace(result.Output) != "container stdout" {
 		t.Fatalf("Docker Execute() = %+v, want successful stdout result", result)
@@ -206,12 +256,17 @@ esac
 		"--pids-limit 32",
 		"--read-only",
 		"--mount type=bind,src=/tmp/workspace,dst=/workspace,readonly",
+		"--workdir /workspace/runbook",
+		"--env FOO=bar",
 		"--env NEXUSOPS_ATTEMPT_ID=att-1",
 		"bash:5.2 bash -c printf hello",
 	} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("Docker args %q do not contain %q", args, want)
 		}
+	}
+	if strings.Contains(args, "NEXUSOPS_ATTEMPT_ID=user-attempt") {
+		t.Fatalf("Docker args %q allow task env to override execution identity", args)
 	}
 	seenStdout, seenStderr := false, false
 	close(events)

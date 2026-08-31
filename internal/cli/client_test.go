@@ -18,6 +18,7 @@ import (
 type mockServer struct {
 	pb.UnimplementedNexusEngineServer
 	submitResp  *pb.SubmitWorkflowResponse
+	submitReq   *pb.SubmitWorkflowRequest
 	statusResp  *pb.GetWorkflowStatusResponse
 	attemptResp *pb.ListTaskAttemptsResponse
 	logResp     *pb.ListTaskAttemptLogsResponse
@@ -25,6 +26,7 @@ type mockServer struct {
 }
 
 func (m *mockServer) SubmitWorkflow(_ context.Context, req *pb.SubmitWorkflowRequest) (*pb.SubmitWorkflowResponse, error) {
+	m.submitReq = req
 	if m.submitResp != nil {
 		return m.submitResp, nil
 	}
@@ -32,6 +34,20 @@ func (m *mockServer) SubmitWorkflow(_ context.Context, req *pb.SubmitWorkflowReq
 		WorkflowId: "wf-test-123",
 		Status:     "PENDING",
 	}, nil
+}
+
+func TestSubmitWorkflowWithBaseDir(t *testing.T) {
+	mock := &mockServer{}
+	client, cleanup := startMockServer(t, mock)
+	defer cleanup()
+
+	_, _, err := client.SubmitWorkflowWithBaseDir(context.Background(), []byte("name: test\ntasks: []"), "/srv/workflows")
+	if err != nil {
+		t.Fatalf("SubmitWorkflowWithBaseDir() error: %v", err)
+	}
+	if mock.submitReq == nil || mock.submitReq.GetWorkflowBaseDir() != "/srv/workflows" {
+		t.Fatalf("submit request = %+v, want workflow_base_dir /srv/workflows", mock.submitReq)
+	}
 }
 
 func (m *mockServer) ListWorkflows(_ context.Context, req *pb.ListWorkflowsRequest) (*pb.ListWorkflowsResponse, error) {

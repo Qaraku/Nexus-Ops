@@ -30,6 +30,7 @@ service NexusEngine {
 
 message SubmitWorkflowRequest {
   string workflow_yaml = 1; // Original YAML workflow definition.
+  string workflow_base_dir = 2; // Absolute server-visible base for relative Local task working_dir values.
 }
 
 message SubmitWorkflowResponse {

@@ -1164,6 +1164,7 @@ func cloneDefinition(definition repository.WorkflowDefinition) repository.Workfl
 	cloned.Tasks = make([]repository.WorkflowTaskDefinition, len(definition.Tasks))
 	for i, task := range definition.Tasks {
 		clonedTask := task
+		clonedTask.Env = cloneStringMap(task.Env)
 		clonedTask.DependsOn = append([]string(nil), task.DependsOn...)
 		if task.Timeout != nil {
 			timeout := *task.Timeout
@@ -1171,6 +1172,17 @@ func cloneDefinition(definition repository.WorkflowDefinition) repository.Workfl
 		}
 		clonedTask.Retry = cloneRetryPolicy(task.Retry)
 		cloned.Tasks[i] = clonedTask
+	}
+	return cloned
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if src == nil {
+		return nil
+	}
+	cloned := make(map[string]string, len(src))
+	for key, value := range src {
+		cloned[key] = value
 	}
 	return cloned
 }

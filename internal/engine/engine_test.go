@@ -232,6 +232,133 @@ func TestEngine_DockerExecutorFreezesResolvedImageInDefinition(t *testing.T) {
 	}
 }
 
+func TestTaskExecution_ResolvesWorkingDirSemantics(t *testing.T) {
+	baseDir := t.TempDir()
+	tests := []struct {
+		name        string
+		cfg         config.ExecutionConfig
+		task        orchestrator.TaskDef
+		baseDir     string
+		wantDir     string
+		wantErrText string
+	}{
+		{
+			name:    "local-relative-to-workflow-base",
+			task:    orchestrator.TaskDef{ID: "task", Script: "true", Executor: types.TaskExecutorLocal, WorkingDir: "runbook"},
+			baseDir: baseDir,
+			wantDir: filepath.Join(baseDir, "runbook"),
+		},
+		{
+			name:        "local-relative-without-base",
+			task:        orchestrator.TaskDef{ID: "task", Script: "true", Executor: types.TaskExecutorLocal, WorkingDir: "runbook"},
+			wantErrText: "explicit workflow base directory",
+		},
+		{
+			name: "docker-relative-to-workspace",
+			cfg: config.ExecutionConfig{Docker: config.DockerExecutorConfig{
+				DefaultImage: "bash:5.2", WorkspaceHostPath: "/host/workspace", WorkspaceMountPath: "/workspace",
+			}},
+			task:    orchestrator.TaskDef{ID: "task", Script: "true", Executor: types.TaskExecutorDocker, Image: "bash:5.2", WorkingDir: "runbook"},
+			wantDir: "/workspace/runbook",
+		},
+		{
+			name:        "docker-relative-without-workspace",
+			cfg:         config.ExecutionConfig{Docker: config.DockerExecutorConfig{DefaultImage: "bash:5.2"}},
+			task:        orchestrator.TaskDef{ID: "task", Script: "true", Executor: types.TaskExecutorDocker, Image: "bash:5.2", WorkingDir: "runbook"},
+			wantErrText: "requires a configured Docker workspace mount",
+		},
+		{
+			name: "docker-relative-cannot-escape-workspace",
+			cfg: config.ExecutionConfig{Docker: config.DockerExecutorConfig{
+				DefaultImage: "bash:5.2", WorkspaceHostPath: "/host/workspace", WorkspaceMountPath: "/workspace",
+			}},
+			task:        orchestrator.TaskDef{ID: "task", Script: "true", Executor: types.TaskExecutorDocker, Image: "bash:5.2", WorkingDir: "../outside"},
+			wantErrText: "must stay within the Docker workspace mount",
+		},
+		{
+			name: "docker-absolute-overrides-workspace-default",
+			cfg: config.ExecutionConfig{Docker: config.DockerExecutorConfig{
+				DefaultImage: "bash:5.2", WorkspaceHostPath: "/host/workspace", WorkspaceMountPath: "/workspace",
+			}},
+			task:    orchestrator.TaskDef{ID: "task", Script: "true", Executor: types.TaskExecutorDocker, Image: "bash:5.2", WorkingDir: "/opt/runbook"},
+			wantDir: "/opt/runbook",
+		},
+		{
+			name:    "legacy-omitted-working-dir",
+			task:    orchestrator.TaskDef{ID: "task", Script: "true", Executor: types.TaskExecutorLocal},
+			wantDir: "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			execution := newTaskExecution(discardedLogger())
+			execution.configure(tt.cfg)
+			if err := execution.registerBuiltinExecutors(); err != nil {
+				t.Fatalf("registerBuiltinExecutors() error: %v", err)
+			}
+			dag, err := orchestrator.BuildDAG(orchestrator.WorkflowDef{Tasks: []orchestrator.TaskDef{tt.task}})
+			if err != nil {
+				t.Fatalf("BuildDAG() error: %v", err)
+			}
+			err = execution.resolve(dag, tt.baseDir)
+			if tt.wantErrText != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErrText) {
+					t.Fatalf("resolve() error = %v, want containing %q", err, tt.wantErrText)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("resolve() error: %v", err)
+			}
+			if got := dag.Nodes["task"].Task.WorkingDir; got != tt.wantDir {
+				t.Fatalf("working_dir = %q, want %q", got, tt.wantDir)
+			}
+		})
+	}
+}
+
+func TestEngine_SubmitWorkflowPersistsTaskExecutionContext(t *testing.T) {
+	baseDir := t.TempDir()
+	store := inmemory.New()
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng)
+
+	workflow := []byte(`name: execution-context
+tasks:
+  - id: task
+    executor: local
+    working_dir: .
+    env:
+      MODE: persisted
+    script: printf '%s|%s' "$PWD" "$MODE"
+`)
+	id, err := eng.SubmitWorkflowWithBaseDir(context.Background(), workflow, baseDir)
+	if err != nil {
+		t.Fatalf("SubmitWorkflowWithBaseDir() error: %v", err)
+	}
+	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
+	if got := strings.TrimSpace(snapshot.Tasks[0].Output); got != baseDir+"|persisted" {
+		t.Fatalf("task output = %q, want %q", got, baseDir+"|persisted")
+	}
+
+	definition, err := store.GetWorkflowDefinition(context.Background(), id)
+	if err != nil {
+		t.Fatalf("GetWorkflowDefinition() error: %v", err)
+	}
+	if len(definition.Tasks) != 1 || definition.Tasks[0].WorkingDir != baseDir || definition.Tasks[0].Env["MODE"] != "persisted" {
+		t.Fatalf("persisted execution context = %+v", definition.Tasks)
+	}
+	recoveredDAG, err := dagFromDefinition(definition)
+	if err != nil {
+		t.Fatalf("dagFromDefinition() error: %v", err)
+	}
+	recoveredTask := recoveredDAG.Nodes["task"].Task
+	if recoveredTask.WorkingDir != baseDir || recoveredTask.Env["MODE"] != "persisted" {
+		t.Fatalf("recovered execution context = %+v", recoveredTask)
+	}
+}
+
 func writeEngineFakeDocker(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "docker")
@@ -897,6 +1024,35 @@ func TestEngine_RecoveryStartsWorkflowWithNoAttempts(t *testing.T) {
 	}
 }
 
+func TestEngine_RecoveryRetainsTaskExecutionContext(t *testing.T) {
+	store := inmemory.New()
+	workingDir := t.TempDir()
+	resultPath := filepath.Join(workingDir, "recovery-context.txt")
+	workflow := []byte(fmt.Sprintf(`name: recovery-execution-context
+tasks:
+  - id: task
+    executor: local
+    working_dir: %q
+    env:
+      RECOVERY_MODE: persisted
+    script: printf '%%s|%%s' "$PWD" "$RECOVERY_MODE" > recovery-context.txt
+`, workingDir))
+
+	eng1 := NewWithStore(testCfg, discardedLogger(), store)
+	seedRecoverableWorkflow(t, eng1, "wf-execution-context-recovery", workflow, false)
+
+	eng2 := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng2)
+	waitForWorkflowStatus(t, eng2, "wf-execution-context-recovery", types.WorkflowSucceeded)
+	data, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%s) error: %v", resultPath, err)
+	}
+	if got := string(data); got != workingDir+"|persisted" {
+		t.Fatalf("recovered task context output = %q, want %q", got, workingDir+"|persisted")
+	}
+}
+
 func TestEngine_RecoveryContinuesOnlyDownstreamOfPersistedSuccess(t *testing.T) {
 	store := inmemory.New()
 	firstMarker := filepath.Join(t.TempDir(), "first-side-effect")
@@ -1345,7 +1501,7 @@ func seedRecoverableWorkflow(t *testing.T, eng *Engine, workflowID string, workf
 	if err != nil {
 		t.Fatalf("ParseWorkflow() error: %v", err)
 	}
-	if err := eng.execution.resolve(dag); err != nil {
+	if err := eng.execution.resolve(dag, ""); err != nil {
 		t.Fatalf("execution.resolve() error: %v", err)
 	}
 	if err := eng.persistInitialWorkflow(context.Background(), workflowID, workflow, dag, time.Now().UTC()); err != nil {

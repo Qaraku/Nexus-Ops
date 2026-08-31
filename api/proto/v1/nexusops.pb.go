@@ -72,10 +72,11 @@ func (TaskLogDirection) EnumDescriptor() ([]byte, []int) {
 }
 
 type SubmitWorkflowRequest struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	WorkflowYaml  string                 `protobuf:"bytes,1,opt,name=workflow_yaml,json=workflowYaml,proto3" json:"workflow_yaml,omitempty"` // Original YAML workflow definition.
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	WorkflowYaml    string                 `protobuf:"bytes,1,opt,name=workflow_yaml,json=workflowYaml,proto3" json:"workflow_yaml,omitempty"`            // Original YAML workflow definition.
+	WorkflowBaseDir string                 `protobuf:"bytes,2,opt,name=workflow_base_dir,json=workflowBaseDir,proto3" json:"workflow_base_dir,omitempty"` // Absolute server-visible base for relative Local task working_dir values.
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SubmitWorkflowRequest) Reset() {
@@ -111,6 +112,13 @@ func (*SubmitWorkflowRequest) Descriptor() ([]byte, []int) {
 func (x *SubmitWorkflowRequest) GetWorkflowYaml() string {
 	if x != nil {
 		return x.WorkflowYaml
+	}
+	return ""
+}
+
+func (x *SubmitWorkflowRequest) GetWorkflowBaseDir() string {
+	if x != nil {
+		return x.WorkflowBaseDir
 	}
 	return ""
 }
@@ -1219,9 +1227,10 @@ var File_api_proto_nexusops_proto protoreflect.FileDescriptor
 
 const file_api_proto_nexusops_proto_rawDesc = "" +
 	"\n" +
-	"\x18api/proto/nexusops.proto\x12\vnexusops.v1\"<\n" +
+	"\x18api/proto/nexusops.proto\x12\vnexusops.v1\"h\n" +
 	"\x15SubmitWorkflowRequest\x12#\n" +
-	"\rworkflow_yaml\x18\x01 \x01(\tR\fworkflowYaml\"Q\n" +
+	"\rworkflow_yaml\x18\x01 \x01(\tR\fworkflowYaml\x12*\n" +
+	"\x11workflow_base_dir\x18\x02 \x01(\tR\x0fworkflowBaseDir\"Q\n" +
 	"\x16SubmitWorkflowResponse\x12\x1f\n" +
 	"\vworkflow_id\x18\x01 \x01(\tR\n" +
 	"workflowId\x12\x16\n" +

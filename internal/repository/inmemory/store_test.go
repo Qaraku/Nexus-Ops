@@ -345,3 +345,41 @@ func TestListWorkflowsRecentFirst(t *testing.T) {
 		t.Fatalf("unexpected order: got [%s, %s], want [wf-3, wf-2]", workflows[0].WorkflowID, workflows[1].WorkflowID)
 	}
 }
+
+func TestWorkflowDefinitionDeepCopiesTaskEnvironment(t *testing.T) {
+	store := New()
+	ctx := context.Background()
+	now := time.Date(2026, 8, 31, 9, 0, 0, 0, time.UTC)
+	if err := store.SaveWorkflow(ctx, repository.Workflow{
+		WorkflowID: "wf-context", Status: types.WorkflowPending, Version: 1,
+		SubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("SaveWorkflow() error: %v", err)
+	}
+	env := map[string]string{"MODE": "persisted"}
+	if err := store.SaveWorkflowDefinition(ctx, repository.WorkflowDefinition{
+		WorkflowID: "wf-context", DefinitionHash: "hash", SourceYAML: []byte("source"), CreatedAt: now,
+		Tasks: []repository.WorkflowTaskDefinition{{
+			WorkflowID: "wf-context", TaskID: "task", WorkingDir: "/opt/runbook", Env: env, Script: "true",
+		}},
+	}); err != nil {
+		t.Fatalf("SaveWorkflowDefinition() error: %v", err)
+	}
+	env["MODE"] = "mutated-after-save"
+
+	first, err := store.GetWorkflowDefinition(ctx, "wf-context")
+	if err != nil {
+		t.Fatalf("GetWorkflowDefinition() error: %v", err)
+	}
+	if got := first.Tasks[0].Env["MODE"]; got != "persisted" {
+		t.Fatalf("stored env = %q, want persisted", got)
+	}
+	first.Tasks[0].Env["MODE"] = "mutated-return"
+	second, err := store.GetWorkflowDefinition(ctx, "wf-context")
+	if err != nil {
+		t.Fatalf("GetWorkflowDefinition() second error: %v", err)
+	}
+	if got := second.Tasks[0].Env["MODE"]; got != "persisted" {
+		t.Fatalf("stored env after returned-map mutation = %q, want persisted", got)
+	}
+}

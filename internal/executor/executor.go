@@ -15,6 +15,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -79,20 +81,56 @@ func shellPath() string {
 	return "bash"
 }
 
-func commandEnv(extra ...string) []string {
-	env := os.Environ()
-	path := os.Getenv("PATH")
-	if path == "" {
-		path = defaultCommandPath
-	}
-	for i, item := range env {
-		if len(item) >= len("PATH=") && item[:len("PATH=")] == "PATH=" {
-			env[i] = "PATH=" + path
-			return append(env, extra...)
+func childProcessEnv(taskEnv map[string]string, taskID string, execution orchestrator.ExecutionContext) []string {
+	env := make(map[string]string, len(os.Environ())+len(taskEnv)+3)
+	for _, item := range os.Environ() {
+		key, value, ok := strings.Cut(item, "=")
+		if ok {
+			env[key] = value
 		}
 	}
-	env = append(env, "PATH="+path)
-	return append(env, extra...)
+	if env["PATH"] == "" {
+		env["PATH"] = defaultCommandPath
+	}
+	for key, value := range taskEnv {
+		env[key] = value
+	}
+	for key, value := range executionIdentityEnv(taskID, execution) {
+		env[key] = value
+	}
+	return sortedEnvEntries(env)
+}
+
+func taskExecutionEnv(taskEnv map[string]string, taskID string, execution orchestrator.ExecutionContext) []string {
+	env := make(map[string]string, len(taskEnv)+3)
+	for key, value := range taskEnv {
+		env[key] = value
+	}
+	for key, value := range executionIdentityEnv(taskID, execution) {
+		env[key] = value
+	}
+	return sortedEnvEntries(env)
+}
+
+func executionIdentityEnv(taskID string, execution orchestrator.ExecutionContext) map[string]string {
+	return map[string]string{
+		orchestrator.EnvWorkflowID: execution.WorkflowID,
+		orchestrator.EnvTaskID:     taskID,
+		orchestrator.EnvAttemptID:  execution.AttemptID,
+	}
+}
+
+func sortedEnvEntries(env map[string]string) []string {
+	keys := make([]string, 0, len(env))
+	for key := range env {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	entries := make([]string, 0, len(keys))
+	for _, key := range keys {
+		entries = append(entries, key+"="+env[key])
+	}
+	return entries
 }
 
 // New 创建流式命令执行器。
@@ -191,11 +229,8 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ex
 	//   由 shell 解释器解析，exec 直接执行无法处理。
 	//   安全前提：Hook 链中应包含注入检测规则以过滤恶意元字符。
 	cmd := exec.Command(shellPath(), "-c", cmdStr)
-	cmd.Env = commandEnv(
-		"NEXUSOPS_WORKFLOW_ID="+execution.WorkflowID,
-		"NEXUSOPS_TASK_ID="+task.ID,
-		"NEXUSOPS_ATTEMPT_ID="+execution.AttemptID,
-	)
+	cmd.Dir = task.WorkingDir
+	cmd.Env = childProcessEnv(task.Env, task.ID, execution)
 
 	// Setpgid=true：子进程成为新进程组的 leader，PGID == 子进程 PID。
 	// 此举确保 cmd.Start() 后，该进程及其 fork() 出的所有子进程（如

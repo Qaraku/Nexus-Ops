@@ -84,7 +84,7 @@ func (h *handler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflowRequ
 		return nil, status.Error(codes.InvalidArgument, "workflow_yaml is required")
 	}
 
-	id, err := h.engine.SubmitWorkflow(ctx, []byte(req.GetWorkflowYaml()))
+	id, err := h.engine.SubmitWorkflowWithBaseDir(ctx, []byte(req.GetWorkflowYaml()), req.GetWorkflowBaseDir())
 	if err != nil {
 		h.logger.Error("SubmitWorkflow failed", "error", err)
 		if errors.Is(err, engine.ErrShuttingDown) {
