@@ -120,12 +120,7 @@ func (r *schedulerRun) execute(task TaskDef) scheduledResult {
 
 	if s.beforeExecute != nil {
 		if err := s.beforeExecute(r.ctx, task); err != nil {
-			return r.finish(task, types.TaskResult{
-				ExecutorID:  task.ID,
-				TaskID:      task.ID,
-				Error:       fmt.Sprintf("task start gate: %v", err),
-				FailureKind: types.TaskFailureStatePersistence,
-			})
+			return r.finish(task, failedPersistenceGate(task.ID, "task start gate", err))
 		}
 	}
 	if err := r.ctx.Err(); err != nil {
@@ -144,12 +139,7 @@ func (r *schedulerRun) execute(task TaskDef) scheduledResult {
 		var err error
 		execution, err = s.beforeLaunch(taskCtx, task)
 		if err != nil {
-			return r.finish(task, types.TaskResult{
-				ExecutorID:  task.ID,
-				TaskID:      task.ID,
-				Error:       fmt.Sprintf("task attempt launch gate: %v", err),
-				FailureKind: types.TaskFailureStatePersistence,
-			})
+			return r.finish(task, failedPersistenceGate(task.ID, "task attempt launch gate", err))
 		}
 	}
 	if err := taskCtx.Err(); err != nil {
@@ -217,6 +207,19 @@ func (r *schedulerRun) drainResults() {
 
 func errorsForStalledDAG(dag *DAG, queued int) error {
 	return fmt.Errorf("orchestrator: scheduler stalled with %d DAG nodes and %d queued tasks", len(dag.Nodes), queued)
+}
+
+func failedPersistenceGate(taskID, gate string, err error) types.TaskResult {
+	kind := types.TaskFailureStatePersistence
+	if errors.Is(err, context.Canceled) {
+		kind = types.TaskFailureCancelled
+	}
+	return types.TaskResult{
+		ExecutorID:  taskID,
+		TaskID:      taskID,
+		Error:       fmt.Sprintf("%s: %v", gate, err),
+		FailureKind: kind,
+	}
 }
 
 func failedBeforeExecution(taskID string, err error) types.TaskResult {

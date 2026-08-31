@@ -1015,6 +1015,62 @@ func TestEngine_BoundsAttemptLogsAndCapturedOutput(t *testing.T) {
 	}
 }
 
+func TestEngine_CancelAtFinalLaunchGatePersistsCancellation(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "launch-gate-cancel-side-effect")
+	store := &launchGateCancelStore{Store: inmemory.New(), entered: make(chan struct{})}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), countingMarkerWorkflow(marker))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	select {
+	case <-store.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for final launch gate")
+	}
+
+	workflowStatus, err := eng.CancelWorkflow(context.Background(), id)
+	if err != nil || workflowStatus != types.WorkflowCancelled {
+		t.Fatalf("CancelWorkflow() = (%s, %v), want CANCELLED success", workflowStatus, err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
+	waitForTaskStatus(t, eng, id, types.TaskCancelled)
+	assertFileAbsent(t, marker)
+
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptCancelled || attempts[0].FailureKind != types.TaskFailureCancelled {
+		t.Fatalf("attempt after launch-gate cancel = %+v, want CANCELLED/CANCELLED", attempts)
+	}
+}
+
+func TestEngine_FinalLaunchGatePersistenceFailureRemainsPersistenceFailure(t *testing.T) {
+	marker := filepath.Join(t.TempDir(), "launch-gate-persistence-side-effect")
+	store := &faultStore{Store: inmemory.New(), failAttemptLaunch: true}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), countingMarkerWorkflow(marker))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
+	waitForTaskStatus(t, eng, id, types.TaskFailed)
+	assertFileAbsent(t, marker)
+
+	attempts, err := store.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil {
+		t.Fatalf("ListTaskAttempts() error: %v", err)
+	}
+	if len(attempts) != 1 || attempts[0].Status != types.TaskAttemptPersistenceFailed || attempts[0].FailureKind != types.TaskFailureStatePersistence {
+		t.Fatalf("attempt after launch-gate persistence failure = %+v", attempts)
+	}
+}
+
 func TestEngine_AttemptCreationFailureDoesNotExecuteScript(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "attempt-create-side-effect")
 	store := &faultStore{Store: inmemory.New(), failCreateAttempt: true}
@@ -1851,6 +1907,21 @@ func countFileLines(t *testing.T, path string) int {
 	return len(strings.Fields(strings.TrimSpace(string(data))))
 }
 
+type launchGateCancelStore struct {
+	repository.Store
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (s *launchGateCancelStore) TransitionTaskAttempt(ctx context.Context, transition repository.TaskAttemptTransition) (repository.TaskAttempt, error) {
+	if transition.ToStatus == types.TaskAttemptRunning {
+		s.once.Do(func() { close(s.entered) })
+		<-ctx.Done()
+		return repository.TaskAttempt{}, ctx.Err()
+	}
+	return s.Store.TransitionTaskAttempt(ctx, transition)
+}
+
 type cancelFaultStore struct {
 	repository.Store
 
@@ -1947,6 +2018,7 @@ type faultStore struct {
 	failTaskStartTransition bool
 	failCompletedTransition bool
 	failCreateAttempt       bool
+	failAttemptLaunch       bool
 	failAttemptResult       bool
 }
 
@@ -1974,6 +2046,13 @@ func (s *faultStore) TransitionWorkflowStatus(ctx context.Context, transition re
 		return repository.Workflow{}, errors.New("injected workflow SUCCEEDED persistence failure")
 	}
 	return s.Store.TransitionWorkflowStatus(ctx, transition)
+}
+
+func (s *faultStore) TransitionTaskAttempt(ctx context.Context, transition repository.TaskAttemptTransition) (repository.TaskAttempt, error) {
+	if s.failAttemptLaunch && transition.ToStatus == types.TaskAttemptRunning {
+		return repository.TaskAttempt{}, errors.New("injected task attempt launch persistence failure")
+	}
+	return s.Store.TransitionTaskAttempt(ctx, transition)
 }
 
 func (s *faultStore) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -126,6 +127,52 @@ func TestScheduler_BeforeExecuteFailurePreventsExecutorLaunch(t *testing.T) {
 	}
 	if observedFailure != types.TaskFailureStatePersistence {
 		t.Fatalf("failure kind = %q, want %q", observedFailure, types.TaskFailureStatePersistence)
+	}
+}
+
+func TestScheduler_BeforeLaunchClassifiesContextAndPersistenceErrors(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		err  error
+		want types.TaskFailureKind
+	}{
+		{name: "cancelled", err: context.Canceled, want: types.TaskFailureCancelled},
+		{name: "repository failure", err: errors.New("repository unavailable"), want: types.TaskFailureStatePersistence},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dag, err := BuildDAG(WorkflowDef{Tasks: []TaskDef{{ID: "task", Script: "true"}}})
+			if err != nil {
+				t.Fatalf("BuildDAG() error: %v", err)
+			}
+
+			var executorCalled atomic.Bool
+			var observed types.TaskResult
+			scheduler := NewScheduler(1, time.Second, time.Second,
+				func(_ context.Context, task TaskDef, _ ExecutionContext, _ chan<- types.ExecutionEvent) types.TaskResult {
+					executorCalled.Store(true)
+					return types.TaskResult{ExecutorID: task.ID, TaskID: task.ID, Success: true}
+				}, testSchedulerLogger()).
+				WithBeforeLaunch(func(context.Context, TaskDef) (ExecutionContext, error) {
+					return ExecutionContext{}, tt.err
+				}).
+				WithAfterExecute(func(_ context.Context, _ TaskDef, result types.TaskResult) (TaskResultAction, error) {
+					observed = result
+					return TaskResultFailure, nil
+				})
+
+			if _, err := scheduler.Run(context.Background(), dag, make(chan types.ExecutionEvent, 1)); err == nil {
+				t.Fatal("Run() succeeded after BeforeLaunch failure")
+			}
+			if executorCalled.Load() {
+				t.Fatal("executor was called after BeforeLaunch failure")
+			}
+			if observed.FailureKind != tt.want {
+				t.Fatalf("failure kind = %q, want %q", observed.FailureKind, tt.want)
+			}
+			if !strings.Contains(observed.Error, tt.err.Error()) {
+				t.Fatalf("result error = %q, want %q", observed.Error, tt.err)
+			}
+		})
 	}
 }
 
