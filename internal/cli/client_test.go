@@ -20,6 +20,8 @@ type mockServer struct {
 	submitResp  *pb.SubmitWorkflowResponse
 	submitReq   *pb.SubmitWorkflowRequest
 	statusResp  *pb.GetWorkflowStatusResponse
+	cancelResp  *pb.CancelWorkflowResponse
+	cancelReq   *pb.CancelWorkflowRequest
 	attemptResp *pb.ListTaskAttemptsResponse
 	logResp     *pb.ListTaskAttemptLogsResponse
 	events      []*pb.ExecutionEvent
@@ -48,6 +50,14 @@ func TestSubmitWorkflowWithBaseDir(t *testing.T) {
 	if mock.submitReq == nil || mock.submitReq.GetWorkflowBaseDir() != "/srv/workflows" {
 		t.Fatalf("submit request = %+v, want workflow_base_dir /srv/workflows", mock.submitReq)
 	}
+}
+
+func (m *mockServer) CancelWorkflow(_ context.Context, req *pb.CancelWorkflowRequest) (*pb.CancelWorkflowResponse, error) {
+	m.cancelReq = req
+	if m.cancelResp != nil {
+		return m.cancelResp, nil
+	}
+	return &pb.CancelWorkflowResponse{WorkflowId: req.GetWorkflowId(), Status: "CANCELLED"}, nil
 }
 
 func (m *mockServer) ListWorkflows(_ context.Context, req *pb.ListWorkflowsRequest) (*pb.ListWorkflowsResponse, error) {
@@ -157,6 +167,23 @@ func TestSubmitWorkflow(t *testing.T) {
 	}
 	if status != "PENDING" {
 		t.Errorf("status = %q, want 'PENDING'", status)
+	}
+}
+
+func TestCancelWorkflow(t *testing.T) {
+	mock := &mockServer{}
+	client, cleanup := startMockServer(t, mock)
+	defer cleanup()
+
+	id, workflowStatus, err := client.CancelWorkflow(context.Background(), "wf-test-123")
+	if err != nil {
+		t.Fatalf("CancelWorkflow: %v", err)
+	}
+	if mock.cancelReq == nil || mock.cancelReq.GetWorkflowId() != "wf-test-123" {
+		t.Fatalf("cancel request = %+v, want workflow_id wf-test-123", mock.cancelReq)
+	}
+	if id != "wf-test-123" || workflowStatus != "CANCELLED" {
+		t.Fatalf("CancelWorkflow() = (%q, %q), want (wf-test-123, CANCELLED)", id, workflowStatus)
 	}
 }
 

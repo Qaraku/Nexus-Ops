@@ -1,5 +1,5 @@
 // Package cli 实现 nexus-cli 命令行客户端。
-// 该包封装 gRPC 客户端调用，并提供工作流提交、状态查询、
+// 该包封装 gRPC 客户端调用，并提供工作流提交、查询、取消、
 // 事件流订阅等命令所需的核心能力。
 package cli
 
@@ -69,6 +69,15 @@ func (c *Client) SubmitWorkflowWithBaseDir(ctx context.Context, yamlData []byte,
 	})
 	if err != nil {
 		return "", "", fmt.Errorf("submit workflow: %w", err)
+	}
+	return resp.GetWorkflowId(), resp.GetStatus(), nil
+}
+
+// CancelWorkflow 请求服务端取消工作流，并返回服务端确认的最终状态。
+func (c *Client) CancelWorkflow(ctx context.Context, workflowID string) (string, string, error) {
+	resp, err := c.engine.CancelWorkflow(ctx, &pb.CancelWorkflowRequest{WorkflowId: workflowID})
+	if err != nil {
+		return "", "", fmt.Errorf("cancel workflow: %w", err)
 	}
 	return resp.GetWorkflowId(), resp.GetStatus(), nil
 }

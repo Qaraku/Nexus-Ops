@@ -87,10 +87,14 @@ func (h *handler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflowRequ
 	id, err := h.engine.SubmitWorkflowWithBaseDir(ctx, []byte(req.GetWorkflowYaml()), req.GetWorkflowBaseDir())
 	if err != nil {
 		h.logger.Error("SubmitWorkflow failed", "error", err)
-		if errors.Is(err, engine.ErrShuttingDown) {
+		switch {
+		case errors.Is(err, engine.ErrShuttingDown):
 			return nil, status.Error(codes.Unavailable, "workflow engine is shutting down")
+		case errors.Is(err, engine.ErrInvalidWorkflowDefinition):
+			return nil, status.Errorf(codes.InvalidArgument, "submit workflow: %v", err)
+		default:
+			return nil, status.Errorf(codes.Internal, "submit workflow: %v", err)
 		}
-		return nil, status.Errorf(codes.Internal, "submit workflow: %v", err)
 	}
 
 	h.logger.Info("SubmitWorkflow", "workflow_id", id)
@@ -190,7 +194,11 @@ func (h *handler) CancelWorkflow(ctx context.Context, req *pb.CancelWorkflowRequ
 		return nil, status.Error(codes.InvalidArgument, "workflow_id is required")
 	}
 	if err := h.engine.CancelWorkflow(ctx, req.GetWorkflowId()); err != nil {
-		return nil, status.Errorf(codes.NotFound, "%v", err)
+		if errors.Is(err, repository.ErrWorkflowNotFound) {
+			return nil, status.Errorf(codes.NotFound, "%v", err)
+		}
+		h.logger.Error("CancelWorkflow failed", "workflow_id", req.GetWorkflowId(), "error", err)
+		return nil, status.Errorf(codes.Internal, "cancel workflow: %v", err)
 	}
 	return &pb.CancelWorkflowResponse{WorkflowId: req.GetWorkflowId(), Status: string(types.WorkflowCancelled)}, nil
 }

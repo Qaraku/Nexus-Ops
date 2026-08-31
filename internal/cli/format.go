@@ -213,6 +213,13 @@ func (f *Formatter) WorkflowSubmitted(id, status string) {
 	f.Info("Status", f.StatusBadge(status))
 }
 
+// WorkflowCancelled 输出工作流取消结果。
+func (f *Formatter) WorkflowCancelled(id, status string) {
+	f.Header("Workflow Cancelled")
+	f.Info("ID", id)
+	f.Info("Status", f.StatusBadge(status))
+}
+
 // WorkflowList 输出最近工作流列表。
 func (f *Formatter) WorkflowList(workflows []WorkflowListEntry) {
 	f.Header("Workflow List")

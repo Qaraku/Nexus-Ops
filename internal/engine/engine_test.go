@@ -130,6 +130,9 @@ func TestEngine_InvalidYAML(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error for invalid workflow YAML")
 	}
+	if !errors.Is(err, ErrInvalidWorkflowDefinition) {
+		t.Fatalf("SubmitWorkflow() error = %v, want ErrInvalidWorkflowDefinition", err)
+	}
 }
 
 func TestEngine_ConfiguresGlobalTaskSlotsAndMetrics(t *testing.T) {
@@ -508,6 +511,193 @@ func TestEngine_CompletionPersistenceFailureConvergesToFailed(t *testing.T) {
 	snapshot := waitForWorkflowStatus(t, eng, id, types.WorkflowFailed)
 	if !strings.Contains(snapshot.Workflow.Error, "persist workflow completed state") {
 		t.Fatalf("workflow failure does not explain completion persistence error: %q", snapshot.Workflow.Error)
+	}
+}
+
+func TestEngine_CancelWorkflowStopsLocalProcessGroup(t *testing.T) {
+	dir := t.TempDir()
+	childPIDFile := filepath.Join(dir, "child.pid")
+	workflow := workflowWithScript(fmt.Sprintf(
+		"sleep 30 & child=$!; printf '%%s' \"$child\" > %s; wait \"$child\"",
+		shellQuote(childPIDFile),
+	))
+
+	eng := New(testCfg, discardedLogger())
+	defer shutdownEngineForTest(t, eng)
+	id, err := eng.SubmitWorkflow(context.Background(), workflow)
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+
+	pidText := waitForFile(t, childPIDFile)
+	pid, err := strconv.Atoi(strings.TrimSpace(pidText))
+	if err != nil || pid <= 0 {
+		t.Fatalf("invalid child pid %q: %v", pidText, err)
+	}
+
+	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+		t.Fatalf("CancelWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
+	waitForTaskStatus(t, eng, id, types.TaskCancelled)
+	waitForProcessExit(t, pid)
+
+	attempts, err := eng.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil || len(attempts) != 1 || attempts[0].Status != types.TaskAttemptCancelled {
+		t.Fatalf("cancelled local attempts = %+v, %v", attempts, err)
+	}
+	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+		t.Fatalf("second CancelWorkflow() error: %v", err)
+	}
+}
+
+func TestEngine_CancelWorkflowStopsDockerContainer(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "docker.log")
+	startedPath := filepath.Join(dir, "started")
+	t.Setenv("NEXUSOPS_FAKE_DOCKER_LOG", logPath)
+	binary := writeEngineFakeDocker(t, `
+case "$1" in
+run)
+  : > `+shellQuote(startedPath)+`
+  printf '%s\n' "$*" >> "$NEXUSOPS_FAKE_DOCKER_LOG"
+  sleep 30 & wait
+  ;;
+*)
+  printf '%s\n' "$*" >> "$NEXUSOPS_FAKE_DOCKER_LOG"
+  ;;
+esac
+`)
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New(), WithExecutionConfig(config.ExecutionConfig{
+		Docker: config.DockerExecutorConfig{Binary: binary, DefaultImage: "bash:5.2", Network: "none"},
+	}))
+	defer shutdownEngineForTest(t, eng)
+
+	id, err := eng.SubmitWorkflow(context.Background(), []byte(`
+name: docker-cancel
+tasks:
+  - id: task
+    executor: docker
+    image: bash:5.2
+    script: "sleep 30"
+`))
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	waitForFile(t, startedPath)
+	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+		t.Fatalf("CancelWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
+	waitForTaskStatus(t, eng, id, types.TaskCancelled)
+
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("read fake Docker log: %v", err)
+	}
+	for _, want := range []string{"kill --signal=KILL nexusops-", "rm -f nexusops-"} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("Docker cleanup log %q does not contain %q", data, want)
+		}
+	}
+}
+
+// TestEngine_RealDockerCancelWorkflowCleansContainer is opt-in because it
+// requires access to a real Docker daemon and a locally available Bash image.
+func TestEngine_RealDockerCancelWorkflowCleansContainer(t *testing.T) {
+	if os.Getenv("NEXUSOPS_DOCKER_INTEGRATION") != "1" {
+		t.Skip("set NEXUSOPS_DOCKER_INTEGRATION=1 to run against a real Docker daemon")
+	}
+	binary, err := exec.LookPath("docker")
+	if err != nil {
+		t.Skip("docker CLI is not installed")
+	}
+	image := os.Getenv("NEXUSOPS_DOCKER_TEST_IMAGE")
+	if image == "" {
+		image = "bash:5.2"
+	}
+	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New(), WithExecutionConfig(config.ExecutionConfig{
+		Docker: config.DockerExecutorConfig{
+			Binary: binary, DefaultImage: image, Network: "none", MemoryLimit: "64m", CPULimit: 0.1, PidsLimit: 32,
+			ReadOnlyRootFS: true, TmpfsSize: "16m",
+		},
+	}))
+	defer shutdownEngineForTest(t, eng)
+
+	workflow := []byte(fmt.Sprintf(`
+name: real-docker-cancel
+tasks:
+  - id: task
+    executor: docker
+    image: %q
+    script: "sleep 1; printf 'ready\\n'; while :; do sleep 1; done"
+`, image))
+	id, err := eng.SubmitWorkflow(context.Background(), workflow)
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+	events, unsubscribe, err := eng.Subscribe(id)
+	if err != nil {
+		t.Fatalf("Subscribe() error: %v", err)
+	}
+	defer unsubscribe()
+
+	attemptID := ""
+	deadline := time.After(30 * time.Second)
+	for attemptID == "" {
+		select {
+		case event, ok := <-events:
+			if !ok {
+				t.Fatal("event stream closed before Docker task became ready")
+			}
+			if event.Kind == "stdout" && event.Content == "ready" {
+				attemptID = event.AttemptID
+			}
+		case <-deadline:
+			t.Fatal("real Docker workflow did not emit ready")
+		}
+	}
+
+	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+		t.Fatalf("CancelWorkflow() error: %v", err)
+	}
+	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
+	waitForTaskStatus(t, eng, id, types.TaskCancelled)
+	attempts, err := eng.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil || len(attempts) != 1 || attempts[0].Status != types.TaskAttemptCancelled {
+		t.Fatalf("real Docker cancelled attempts = %+v, %v", attempts, err)
+	}
+
+	containerName := "nexusops-" + strings.ToLower(attemptID)
+	if err := exec.Command(binary, "container", "inspect", containerName).Run(); err == nil {
+		t.Fatalf("container %q remains after workflow cancellation", containerName)
+	}
+}
+
+func TestEngine_CancelTerminalWorkflowIsIdempotent(t *testing.T) {
+	eng := New(testCfg, discardedLogger())
+	defer shutdownEngineForTest(t, eng)
+
+	tests := []struct {
+		name   string
+		script string
+		want   types.WorkflowStatus
+	}{
+		{name: "succeeded", script: "true", want: types.WorkflowSucceeded},
+		{name: "failed", script: "exit 1", want: types.WorkflowFailed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript(tt.script))
+			if err != nil {
+				t.Fatalf("SubmitWorkflow() error: %v", err)
+			}
+			waitForWorkflowStatus(t, eng, id, tt.want)
+			if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+				t.Fatalf("CancelWorkflow() error: %v", err)
+			}
+			waitForWorkflowStatus(t, eng, id, tt.want)
+		})
 	}
 }
 
@@ -1269,9 +1459,14 @@ func TestEngine_CancelRetryWaitPreventsSecondExecution(t *testing.T) {
 		t.Fatalf("CancelWorkflow() error: %v", err)
 	}
 	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
+	waitForTaskStatus(t, eng, id, types.TaskCancelled)
 	time.Sleep(600 * time.Millisecond)
 	if got := countFileLines(t, marker); got != 1 {
 		t.Fatalf("cancelled retry executed %d times, want 1", got)
+	}
+	attempts, err := eng.ListTaskAttempts(context.Background(), id, "task")
+	if err != nil || len(attempts) != 1 {
+		t.Fatalf("cancelled retry attempts = %+v, %v; want exactly one attempt", attempts, err)
 	}
 }
 

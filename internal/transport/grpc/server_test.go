@@ -2,6 +2,7 @@ package grpc
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -12,6 +13,8 @@ import (
 	pb "github.com/nexus-ops/nexus-ops/api/proto/v1"
 	"github.com/nexus-ops/nexus-ops/internal/config"
 	"github.com/nexus-ops/nexus-ops/internal/engine"
+	"github.com/nexus-ops/nexus-ops/internal/repository"
+	"github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -99,6 +102,84 @@ func TestGRPC_SubmitWorkflow_EmptyYAML(t *testing.T) {
 	}
 }
 
+func TestGRPC_SubmitWorkflow_InvalidDefinitions(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	tests := []struct {
+		name        string
+		yaml        string
+		baseDir     string
+		wantMessage string
+	}{
+		{name: "malformed YAML", yaml: "name: broken\ntasks: [", wantMessage: "parse workflow YAML"},
+		{name: "invalid working dir", wantMessage: "relative working_dir requires", yaml: `
+name: invalid-working-dir
+tasks:
+  - id: task
+    working_dir: ./relative
+    script: "true"
+`},
+		{name: "invalid env", wantMessage: "reserved for execution identity", yaml: `
+name: invalid-env
+tasks:
+  - id: task
+    env:
+      NEXUSOPS_TASK_ID: override
+    script: "true"
+`},
+		{name: "executor conflict", wantMessage: "image is not supported", yaml: `
+name: invalid-executor
+tasks:
+  - id: task
+    executor: local
+    image: bash:5.2
+    script: "true"
+`},
+		{name: "invalid retry policy", wantMessage: "retry max_attempts", yaml: `
+name: invalid-retry
+tasks:
+  - id: task
+    script: "true"
+    retry:
+      max_attempts: 0
+`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			eng := engine.New(testCfg, logger)
+			h := &handler{engine: eng, logger: logger}
+			_, err := h.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{
+				WorkflowYaml: tt.yaml, WorkflowBaseDir: tt.baseDir,
+			})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("SubmitWorkflow() code = %s, want %s (error=%v)", status.Code(err), codes.InvalidArgument, err)
+			}
+			if !strings.Contains(status.Convert(err).Message(), tt.wantMessage) {
+				t.Fatalf("SubmitWorkflow() error = %q, want message containing %q", status.Convert(err).Message(), tt.wantMessage)
+			}
+		})
+	}
+}
+
+type failingTransactionStore struct {
+	repository.Store
+}
+
+func (s *failingTransactionStore) RunInTx(context.Context, func(context.Context, repository.TxStore) error) error {
+	return errors.New("injected database transaction failure")
+}
+
+func TestGRPC_SubmitWorkflow_PersistenceFailureIsInternal(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng := engine.NewWithStore(testCfg, logger, &failingTransactionStore{Store: inmemory.New()})
+	h := &handler{engine: eng, logger: logger}
+
+	_, err := h.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{WorkflowYaml: testWorkflowYAML})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("SubmitWorkflow() code = %s, want %s (error=%v)", status.Code(err), codes.Internal, err)
+	}
+}
+
 func TestGRPC_SubmitWorkflow_EngineShuttingDown(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	eng := engine.New(testCfg, logger)
@@ -112,6 +193,77 @@ func TestGRPC_SubmitWorkflow_EngineShuttingDown(t *testing.T) {
 	})
 	if status.Code(err) != codes.Unavailable {
 		t.Fatalf("SubmitWorkflow() code = %s, want %s (error=%v)", status.Code(err), codes.Unavailable, err)
+	}
+}
+
+func TestGRPC_CancelWorkflow(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	submit, err := client.SubmitWorkflow(context.Background(), &pb.SubmitWorkflowRequest{WorkflowYaml: `
+name: grpc-cancel
+tasks:
+  - id: task
+    script: "sleep 30"
+`})
+	if err != nil {
+		t.Fatalf("SubmitWorkflow() error: %v", err)
+	}
+
+	cancelled, err := client.CancelWorkflow(context.Background(), &pb.CancelWorkflowRequest{WorkflowId: submit.GetWorkflowId()})
+	if err != nil {
+		t.Fatalf("CancelWorkflow() error: %v", err)
+	}
+	if cancelled.GetWorkflowId() != submit.GetWorkflowId() || cancelled.GetStatus() != "CANCELLED" {
+		t.Fatalf("CancelWorkflow() = %+v", cancelled)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	cancelledTask := false
+	for time.Now().Before(deadline) {
+		response, queryErr := client.GetWorkflowStatus(context.Background(), &pb.GetWorkflowStatusRequest{WorkflowId: submit.GetWorkflowId()})
+		if queryErr == nil && response.GetStatus() == "CANCELLED" && len(response.GetTasks()) == 1 && response.GetTasks()[0].GetStatus() == "CANCELLED" {
+			cancelledTask = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !cancelledTask {
+		t.Fatal("workflow task did not reach CANCELLED after gRPC cancellation")
+	}
+
+	second, err := client.CancelWorkflow(context.Background(), &pb.CancelWorkflowRequest{WorkflowId: submit.GetWorkflowId()})
+	if err != nil || second.GetStatus() != "CANCELLED" {
+		t.Fatalf("second CancelWorkflow() = %+v, %v", second, err)
+	}
+}
+
+func TestGRPC_CancelWorkflow_NotFound(t *testing.T) {
+	client, cleanup := startTestServer(t)
+	defer cleanup()
+
+	_, err := client.CancelWorkflow(context.Background(), &pb.CancelWorkflowRequest{WorkflowId: "missing"})
+	if status.Code(err) != codes.NotFound {
+		t.Fatalf("CancelWorkflow() code = %s, want %s (error=%v)", status.Code(err), codes.NotFound, err)
+	}
+}
+
+type failingWorkflowLookupStore struct {
+	repository.Store
+}
+
+func (s *failingWorkflowLookupStore) GetWorkflow(context.Context, string) (repository.Workflow, error) {
+	return repository.Workflow{}, errors.New("injected database lookup failure")
+}
+
+func TestGRPC_CancelWorkflow_DatabaseFailureIsInternal(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	eng := engine.NewWithStore(testCfg, logger, &failingWorkflowLookupStore{Store: inmemory.New()})
+	h := &handler{engine: eng, logger: logger}
+
+	_, err := h.CancelWorkflow(context.Background(), &pb.CancelWorkflowRequest{WorkflowId: "wf-database-error"})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("CancelWorkflow() code = %s, want %s (error=%v)", status.Code(err), codes.Internal, err)
 	}
 }
 

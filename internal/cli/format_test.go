@@ -181,6 +181,18 @@ func TestFormat_WorkflowSubmitted(t *testing.T) {
 	}
 }
 
+func TestFormat_WorkflowCancelled(t *testing.T) {
+	var buf bytes.Buffer
+	f := NewFormatter(&buf, true)
+	f.WorkflowCancelled("wf-123", "CANCELLED")
+	out := buf.String()
+	for _, want := range []string{"Workflow Cancelled", "wf-123", "CANCELLED"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("cancel output missing %q: %s", want, out)
+		}
+	}
+}
+
 func TestFormat_WorkflowStatus(t *testing.T) {
 	var buf bytes.Buffer
 	f := NewFormatter(&buf, true)

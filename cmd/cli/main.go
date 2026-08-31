@@ -10,6 +10,7 @@
 //	nexus-cli workflow attempts <workflow-id> <task-id>
 //	nexus-cli workflow logs <attempt-id> [--cursor CURSOR]
 //	nexus-cli workflow stream <id>
+//	nexus-cli workflow cancel <id>
 package main
 
 import (
@@ -41,7 +42,7 @@ func rootCmd() *cobra.Command {
 		Use:   "nexus-cli",
 		Short: "CLI client for the Nexus-Ops workflow engine",
 		Long: `nexus-cli 通过 gRPC 连接运行中的 Nexus-Ops 服务，
-提供工作流提交、状态查询与实时事件流订阅能力。`,
+提供工作流提交、查询、日志、实时事件流订阅与取消能力。`,
 		// 错误由各命令自行格式化输出，避免 Cobra 二次打印。
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -68,6 +69,7 @@ func workflowCmd() *cobra.Command {
 	cmd.AddCommand(attemptsCmd())
 	cmd.AddCommand(logsCmd())
 	cmd.AddCommand(streamCmd())
+	cmd.AddCommand(cancelCmd())
 	return cmd
 }
 
@@ -239,6 +241,34 @@ func logsCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&forward, "forward", false, "Read from the oldest log instead of the newest")
 	cmd.Flags().StringVar(&cursor, "cursor", "", "Continue from a cursor returned by a previous page")
 	return cmd
+}
+
+// cancelCmd 实现 workflow cancel 命令。
+func cancelCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "cancel <workflow-id>",
+		Short: "Cancel a workflow and its pending retry plan",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			f := ncli.NewFormatter(cmd.OutOrStdout(), noColor)
+
+			client, err := ncli.Dial(serverAddr)
+			if err != nil {
+				f.Error(fmt.Sprintf("Connection failed: %v", err))
+				return err
+			}
+			defer client.Close()
+
+			id, status, err := client.CancelWorkflow(cmd.Context(), args[0])
+			if err != nil {
+				f.Error(fmt.Sprintf("Cancel failed: %v", err))
+				return err
+			}
+
+			f.WorkflowCancelled(id, status)
+			return nil
+		},
+	}
 }
 
 // streamCmd 实现 workflow stream 命令。

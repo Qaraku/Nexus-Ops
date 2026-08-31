@@ -5,7 +5,7 @@
 Nexus-Ops 用于执行用户定义的 DAG 工作流。默认任务通过本地 `bash -c` 执行；启用 Docker Executor 后，每个 task attempt 在独立容器中运行。系统通过并发上限控制与拓扑排序完成调度。
 
 系统对外提供：
-- gRPC 控制面接口：提交工作流、查询状态、订阅事件
+- gRPC 控制面接口：提交、列表、状态、attempt/日志查询、事件订阅与取消
 - WebSocket 网关：向前端实时推送执行事件
 - 健康检查与 Prometheus 指标端点
 - 可选 Webhook 接入
@@ -72,13 +72,19 @@ tasks:
     depends_on: [step-df]
 ```
 
-提交与查询：
+CLI 操作路径：
 
 ```bash
 ./bin/nexus-cli --no-color --server localhost:50051 workflow submit tmp/demo.yaml
+./bin/nexus-cli --no-color --server localhost:50051 workflow list
 ./bin/nexus-cli --no-color --server localhost:50051 workflow status <workflow-id>
+./bin/nexus-cli --no-color --server localhost:50051 workflow attempts <workflow-id> <task-id>
+./bin/nexus-cli --no-color --server localhost:50051 workflow logs <attempt-id>
 ./bin/nexus-cli --no-color --server localhost:50051 workflow stream <workflow-id>
+./bin/nexus-cli --no-color --server localhost:50051 workflow cancel <workflow-id>
 ```
+
+`workflow cancel` 对运行中 Workflow 传播取消，并清除其等待中的 retry 计划；成功输出 Workflow ID 与最终状态 `CANCELLED`。对已经 `SUCCEEDED`、`FAILED` 或 `CANCELLED` 的 Workflow 保持 Engine 现有幂等语义。
 
 健康检查与指标：
 

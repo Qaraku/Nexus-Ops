@@ -25,6 +25,9 @@ import (
 
 var (
 	errStateStoreNotConfigured = errors.New("engine: repository store is not configured")
+	// ErrInvalidWorkflowDefinition identifies submission failures caused by the
+	// caller-provided workflow definition or its request-scoped resolution data.
+	ErrInvalidWorkflowDefinition = errors.New("engine: invalid workflow definition")
 	// ErrShuttingDown reports that Engine no longer accepts new workflows.
 	ErrShuttingDown = errors.New("engine: shutting down")
 )
@@ -200,18 +203,21 @@ func (e *Engine) SubmitWorkflowWithBaseDir(ctx context.Context, yamlData []byte,
 	defer releaseSubmission()
 
 	if len(yamlData) > maxWorkflowYAMLBytes {
-		return "", fmt.Errorf("engine: workflow YAML exceeds size limit of %d bytes", maxWorkflowYAMLBytes)
+		return "", invalidWorkflowDefinition(fmt.Errorf("workflow YAML exceeds size limit of %d bytes", maxWorkflowYAMLBytes))
+	}
+	if e.cfg.WorkflowTimeout <= 0 {
+		return "", errors.New("engine: workflow timeout must be positive")
 	}
 
 	dag, err := orchestrator.ParseWorkflow(yamlData)
 	if err != nil {
-		return "", fmt.Errorf("engine: %w", err)
+		return "", invalidWorkflowDefinition(err)
 	}
 	if err := e.execution.resolve(dag, baseDir); err != nil {
-		return "", err
+		return "", invalidWorkflowDefinition(err)
 	}
 	if err := e.validateWorkflowRetryBudget(dag); err != nil {
-		return "", err
+		return "", invalidWorkflowDefinition(err)
 	}
 
 	id := e.nextWorkflowID()
@@ -259,10 +265,11 @@ func (e *Engine) SubmitWorkflowWithBaseDir(ctx context.Context, yamlData []byte,
 	return id, nil
 }
 
+func invalidWorkflowDefinition(err error) error {
+	return fmt.Errorf("%w: %w", ErrInvalidWorkflowDefinition, err)
+}
+
 func (e *Engine) validateWorkflowRetryBudget(dag *orchestrator.DAG) error {
-	if e.cfg.WorkflowTimeout <= 0 {
-		return errors.New("engine: workflow timeout must be positive")
-	}
 	for _, node := range dag.Nodes {
 		policy := node.Task.Retry
 		if policy != nil && policy.MaxAttempts > 1 && policy.InitialBackoff >= e.cfg.WorkflowTimeout {

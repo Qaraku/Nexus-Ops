@@ -2,6 +2,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -84,6 +85,9 @@ func (h *testHandler) SubmitWorkflow(ctx context.Context, req *pb.SubmitWorkflow
 	}
 	id, err := h.engine.SubmitWorkflow(ctx, []byte(req.GetWorkflowYaml()))
 	if err != nil {
+		if errors.Is(err, engine.ErrInvalidWorkflowDefinition) {
+			return nil, status.Errorf(codes.InvalidArgument, "submit workflow: %v", err)
+		}
 		return nil, status.Errorf(codes.Internal, "submit workflow: %v", err)
 	}
 	return &pb.SubmitWorkflowResponse{WorkflowId: id, Status: "PENDING"}, nil
@@ -356,6 +360,9 @@ func TestIntegration_ErrorHandling(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error for malformed YAML")
+	}
+	if c := status.Code(err); c != codes.InvalidArgument {
+		t.Fatalf("expected malformed YAML to return InvalidArgument, got %s", c)
 	}
 
 	_, err = env.client.GetWorkflowStatus(context.Background(), &pb.GetWorkflowStatusRequest{
