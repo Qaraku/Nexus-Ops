@@ -9,5 +9,6 @@
 - 没有 operator action / approval / challenge channel，无法在 backup verification 失败、migration 进入不可逆状态或 fixture 与官方事实不一致时暂停等待人工决定。
 - 没有针对“失败后数据库可能已经部分迁移、旧版本不可安全重启”的显式 recovery state；本轮只能在 manifest、日志和文档中记录。
 - 没有 generic remote service/database backup/restore executor；本轮使用 scenario-specific Shell、Docker CLI、Git CLI 和 PostgreSQL CLI。
+- host-side runbook 不能直接运行在当前 Docker server image 内：该 image 没有 Bash，也没有 repository checkout；真实接入必须使用从 repository root 启动、可访问宿主机 Docker daemon 的 local executor profile。本轮没有为此添加通用 Workspace 或新的 executor subsystem。
 
 本轮不增加 Inputs、Outputs、Workspace、Artifact subsystem、manual retry、rerun、reconciliation、automatic rollback、Operation DSL、remote SSH executor 或 Codex integration。

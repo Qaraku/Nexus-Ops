@@ -61,6 +61,40 @@ type CmdExecutor struct {
 	maxCapturedOutputBytes int
 }
 
+const defaultCommandPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// shellPath keeps host-local execution usable for service processes started
+// with a minimal environment. exec.Command's PATH lookup happens before the
+// child environment is applied, so an empty PATH would otherwise reject bash
+// even when it is installed at the standard Linux locations.
+func shellPath() string {
+	if path, err := exec.LookPath("bash"); err == nil {
+		return path
+	}
+	for _, path := range []string{"/usr/bin/bash", "/bin/bash"} {
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			return path
+		}
+	}
+	return "bash"
+}
+
+func commandEnv(extra ...string) []string {
+	env := os.Environ()
+	path := os.Getenv("PATH")
+	if path == "" {
+		path = defaultCommandPath
+	}
+	for i, item := range env {
+		if len(item) >= len("PATH=") && item[:len("PATH=")] == "PATH=" {
+			env[i] = "PATH=" + path
+			return append(env, extra...)
+		}
+	}
+	env = append(env, "PATH="+path)
+	return append(env, extra...)
+}
+
 // New 创建流式命令执行器。
 // id 通常设为任务 ID，用于日志关联与链路追踪。
 // logger 为 nil 时回退到 slog.Default()。
@@ -156,8 +190,8 @@ func (e *CmdExecutor) Execute(ctx context.Context, task orchestrator.TaskDef, ex
 	//   （可能含管道 |、重定向 > 2>&1 等 bash 语法），这些语法特性必须
 	//   由 shell 解释器解析，exec 直接执行无法处理。
 	//   安全前提：Hook 链中应包含注入检测规则以过滤恶意元字符。
-	cmd := exec.Command("bash", "-c", cmdStr)
-	cmd.Env = append(os.Environ(),
+	cmd := exec.Command(shellPath(), "-c", cmdStr)
+	cmd.Env = commandEnv(
 		"NEXUSOPS_WORKFLOW_ID="+execution.WorkflowID,
 		"NEXUSOPS_TASK_ID="+task.ID,
 		"NEXUSOPS_ATTEMPT_ID="+execution.AttemptID,

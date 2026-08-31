@@ -153,13 +153,13 @@ Nexus-Ops task 不重写升级步骤，只从仓库根目录调用现有 `run.sh
 
 ```bash
 ./bin/nexus-server -config scenarios/nexus-ops-config.yaml
-./bin/nexus-cli --no-color --server localhost:15051 \
+./bin/nexus-cli --no-color --server localhost:15151 \
   workflow submit scenarios/gitea-upgrade/workflow.yaml
 
-./bin/nexus-cli --no-color --server localhost:15051 workflow status <workflow-id> --raw
-./bin/nexus-cli --no-color --server localhost:15051 \
+./bin/nexus-cli --no-color --server localhost:15151 workflow status <workflow-id> --raw
+./bin/nexus-cli --no-color --server localhost:15151 \
   workflow attempts <workflow-id> gitea-upgrade-runbook --raw
-./bin/nexus-cli --no-color --server localhost:15051 \
+./bin/nexus-cli --no-color --server localhost:15151 \
   workflow logs <attempt-id> --limit 100 --forward
 ```
 

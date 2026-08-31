@@ -120,6 +120,18 @@ func TestCmdExecutor_ExposesExecutionIdentityEnvironment(t *testing.T) {
 	}
 }
 
+func TestCmdExecutor_UsesStandardShellWhenPathIsEmpty(t *testing.T) {
+	t.Setenv("PATH", "")
+	exec := New("task", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	result := exec.Execute(context.Background(), orchestrator.TaskDef{
+		ID:     "task",
+		Script: "printf 'shell-ok'",
+	}, orchestrator.ExecutionContext{}, make(chan types.ExecutionEvent, 8))
+	if !result.Success || strings.TrimSpace(result.Output) != "shell-ok" {
+		t.Fatalf("execution with empty PATH = %+v, want successful standard-shell execution", result)
+	}
+}
+
 func TestCmdExecutor_BoundsCapturedOutputAndIdentifiesEvents(t *testing.T) {
 	events := make(chan types.ExecutionEvent, 128)
 	exec := NewWithOptions("task", slog.New(slog.NewTextHandler(io.Discard, nil)), Options{MaxCapturedOutputBytes: 32})

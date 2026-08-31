@@ -1,9 +1,9 @@
 # Host-local profile for the real upgrade runbooks. Start nexus-server from the
 # repository root so the workflow scripts' relative paths resolve.
 server:
-  grpc_port: 15051
+  grpc_port: 15151
   ws_port: 18080
-  health_port: 18086
+  health_port: 18096
   log_level: "info"
 
 orchestrator:

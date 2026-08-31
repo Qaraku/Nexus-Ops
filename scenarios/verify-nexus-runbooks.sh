@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 CLI_BIN="${CLI_BIN:-$ROOT_DIR/bin/nexus-cli}"
-SERVER_ADDR="${SERVER_ADDR:-127.0.0.1:15051}"
+SERVER_ADDR="${SERVER_ADDR:-127.0.0.1:15151}"
 EVIDENCE_DIR="${EVIDENCE_DIR:-$SCRIPT_DIR/.nexus-verification}"
 
 cli() {
