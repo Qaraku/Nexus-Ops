@@ -88,6 +88,26 @@ curl -sS http://localhost:8086/readyz
 curl -sS http://localhost:8086/metrics | head
 ```
 
+## Task 局部执行上下文
+
+Task 可显式声明工作目录和仅属于该次子进程的环境变量：
+
+```yaml
+tasks:
+  - id: runbook
+    executor: local
+    working_dir: ./runbooks/example
+    env:
+      MODE: failure
+      FOO: bar
+    script: ./run.sh
+```
+
+- Local 绝对 `working_dir` 是宿主机绝对路径；相对路径由 CLI 按 workflow 文件所在目录解析为绝对路径后冻结，server 启动目录不参与解析。直接调用 gRPC 时，若 Local Task 使用相对路径，请同时提供绝对且 server 可见的 `workflow_base_dir`。
+- Docker 绝对 `working_dir` 是容器内绝对路径，并覆盖 workspace 的默认 `--workdir`；相对路径按已配置的 `workspace_mount_path` 解析，没有 workspace mount 时拒绝提交。workspace mount 本身仍会保留。
+- 子进程继承执行器基础环境，Task `env` 覆盖普通变量；`NEXUSOPS_WORKFLOW_ID`、`NEXUSOPS_TASK_ID`、`NEXUSOPS_ATTEMPT_ID` 是保留身份变量，用户不能覆盖。
+- `working_dir` 和 `env` 都进入不可变 workflow definition；重试和 Engine 重启恢复继续使用提交时冻结的值。未声明这两个字段的旧 Workflow 保持原行为。
+
 ## Docker Executor（可选）
 
 当前默认仍是 `local`，以保持既有可信本机部署兼容。要以容器作为默认后端，请使用 `deployments/docker-config.yaml`，或在运行配置中设置：

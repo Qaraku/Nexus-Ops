@@ -1,5 +1,5 @@
-# Host-local profile for the real upgrade runbooks. Start nexus-server from the
-# repository root so the workflow scripts' relative paths resolve.
+# Host-local profile for the real upgrade runbooks. Task working_dir values are
+# resolved from each submitted workflow file, so nexus-server may start elsewhere.
 server:
   grpc_port: 15151
   ws_port: 18080

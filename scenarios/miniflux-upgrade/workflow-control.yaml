@@ -2,8 +2,9 @@ name: miniflux-upgrade-control-real-runbook
 tasks:
   - id: miniflux-upgrade-control
     executor: local
+    working_dir: .
     timeout: "40m"
     script: |
       set -euo pipefail
-      ./scenarios/miniflux-upgrade/run.sh reset
-      ./scenarios/miniflux-upgrade/run.sh control
+      ./run.sh reset
+      ./run.sh control

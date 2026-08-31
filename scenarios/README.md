@@ -26,12 +26,14 @@
 
 ## Nexus-Ops 托管验证
 
-从仓库根目录启动 `nexus-server` 后，可用一个 CLI glue 脚本依次提交并校验 Gitea success、Miniflux control success 和 Miniflux real failure：
+使用 host-local profile 启动 `nexus-server` 后，可用一个 CLI glue 脚本依次提交并校验 Gitea success、Miniflux control success 和 Miniflux real failure。server 的启动目录不再影响 Runbook；CLI 会把 workflow 文件目录作为相对 `working_dir` 的解析基准：
 
 ```bash
 ./bin/nexus-server -config scenarios/nexus-ops-config.yaml
 ./scenarios/verify-nexus-runbooks.sh all
 ```
+
+Gitea / Miniflux Task 均以各自 workflow 文件目录为 `working_dir` 并只调用 `./run.sh`。Miniflux failure 的 `MINIFLUX_PROPAGATE_MIGRATION_FAILURE=1` 由 Task `env` 声明，不再内联在 Shell 命令中。
 
 该脚本只负责 submit、轮询、Attempt/log 查询与断言；upgrade/migration 业务逻辑仍只存在于两个 scenario 的 `run.sh` 中。临时证据写入被忽略的 `scenarios/.nexus-verification/`。
 
