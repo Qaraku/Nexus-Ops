@@ -70,8 +70,7 @@ func (e *Engine) recoverWorkflow(ctx context.Context, workflow repository.Workfl
 	if err != nil {
 		return e.failRecoveryWorkflow(workflow.WorkflowID, fmt.Sprintf("definition snapshot unavailable: %v", err))
 	}
-	canonicalHash := canonicalDefinitionHash(definition.SourceYAML, definition.Tasks)
-	if definition.DefinitionHash != canonicalHash && definition.DefinitionHash != legacyDefinitionHash(definition.SourceYAML) {
+	if !definitionHashMatches(definition) {
 		return e.failRecoveryWorkflow(workflow.WorkflowID, "definition snapshot hash mismatch")
 	}
 	dag, err := dagFromDefinition(definition)

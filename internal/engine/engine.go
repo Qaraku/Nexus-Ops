@@ -732,6 +732,65 @@ func canonicalDefinitionHash(sourceYAML []byte, tasks []repository.WorkflowTaskD
 	return fmt.Sprintf("%x", sha256.Sum256(payload))
 }
 
+// canonicalDefinitionHashV1 reproduces the canonical snapshot format used
+// before Task working_dir and env were added. Recovery accepts this hash only
+// when those newer fields are empty, so compatibility does not weaken their
+// integrity coverage for newly submitted definitions.
+func canonicalDefinitionHashV1(sourceYAML []byte, tasks []repository.WorkflowTaskDefinition) string {
+	type taskDefinitionV1 struct {
+		WorkflowID string
+		TaskID     string
+		Script     string
+		Timeout    *time.Duration
+		DependsOn  []string
+		Retry      *types.RetryPolicy
+		Executor   types.TaskExecutor
+		Image      string
+	}
+	legacyTasks := make([]taskDefinitionV1, 0, len(tasks))
+	for _, task := range tasks {
+		legacyTasks = append(legacyTasks, taskDefinitionV1{
+			WorkflowID: task.WorkflowID,
+			TaskID:     task.TaskID,
+			Script:     task.Script,
+			Timeout:    task.Timeout,
+			DependsOn:  task.DependsOn,
+			Retry:      task.Retry,
+			Executor:   task.Executor,
+			Image:      task.Image,
+		})
+	}
+	payload, err := json.Marshal(struct {
+		SourceYAML []byte             `json:"source_yaml"`
+		Tasks      []taskDefinitionV1 `json:"tasks"`
+	}{SourceYAML: sourceYAML, Tasks: legacyTasks})
+	if err != nil {
+		payload = append([]byte(nil), sourceYAML...)
+		for _, task := range legacyTasks {
+			payload = append(payload, 0)
+			payload = append(payload, task.TaskID...)
+			payload = append(payload, 0)
+			payload = append(payload, string(task.Executor)...)
+			payload = append(payload, 0)
+			payload = append(payload, task.Image...)
+		}
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(payload))
+}
+
+func definitionHashMatches(definition repository.WorkflowDefinition) bool {
+	if definition.DefinitionHash == canonicalDefinitionHash(definition.SourceYAML, definition.Tasks) {
+		return true
+	}
+	for _, task := range definition.Tasks {
+		if task.WorkingDir != "" || len(task.Env) != 0 {
+			return false
+		}
+	}
+	return definition.DefinitionHash == canonicalDefinitionHashV1(definition.SourceYAML, definition.Tasks) ||
+		definition.DefinitionHash == legacyDefinitionHash(definition.SourceYAML)
+}
+
 func legacyDefinitionHash(sourceYAML []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(sourceYAML))
 }
