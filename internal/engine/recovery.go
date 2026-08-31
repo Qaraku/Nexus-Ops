@@ -343,7 +343,7 @@ func (e *Engine) finalizeRetryWaitTask(workflowID, taskID, reason string) error 
 }
 
 func (e *Engine) startRecoveredRun(workflowID string, dag *orchestrator.DAG) {
-	e.startWorkflowRun(workflowID, dag)
+	e.startWorkflowRun(workflowID, dag, nil)
 }
 
 func dagFromDefinition(definition repository.WorkflowDefinition) (*orchestrator.DAG, error) {

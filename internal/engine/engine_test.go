@@ -1165,6 +1165,97 @@ func TestEngine_DuplicateRetryWakeupsCreateOneNextAttempt(t *testing.T) {
 	}
 }
 
+func TestEngine_MultipleWaitingRetriesHonorIndependentDueTimes(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		name := "without-restart"
+		if restart {
+			name = "after-restart"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			markers := map[string]string{
+				"task-a": filepath.Join(dir, "task-a-runs"),
+				"task-b": filepath.Join(dir, "task-b-runs"),
+			}
+			base := time.Date(2026, 8, 31, 0, 0, 0, 0, time.UTC)
+			currentTime := base
+			var clockMu sync.RWMutex
+			now := func() time.Time {
+				clockMu.RLock()
+				defer clockMu.RUnlock()
+				return currentTime
+			}
+			setTime := func(value time.Time) {
+				clockMu.Lock()
+				currentTime = value
+				clockMu.Unlock()
+			}
+
+			cfg := testCfg
+			cfg.MaxConcurrentTasks = 2
+			cfg.MaxConcurrentTasksPerWorkflow = 2
+			cfg.WorkflowTimeout = 2 * time.Hour
+			store := inmemory.New()
+			newEngine := func() *Engine {
+				return NewWithStore(cfg, discardedLogger(), store, WithClock(now), WithRetryRandom(func() float64 { return 0.5 }))
+			}
+
+			eng := newEngine()
+			workflow := twoWaitingRetryWorkflow(markers["task-a"], markers["task-b"])
+			id, err := eng.SubmitWorkflow(context.Background(), workflow)
+			if err != nil {
+				t.Fatalf("SubmitWorkflow() error: %v", err)
+			}
+			retrySnapshot := waitForTaskStatuses(t, eng, id, map[string]types.TaskStatus{
+				"task-a": types.TaskWaitingRetry,
+				"task-b": types.TaskWaitingRetry,
+			})
+			dueTimes := make(map[string]time.Time, len(retrySnapshot.Tasks))
+			for _, task := range retrySnapshot.Tasks {
+				if task.NextRunAt == nil {
+					t.Fatalf("%s next_run_at is nil", task.TaskID)
+				}
+				dueTimes[task.TaskID] = *task.NextRunAt
+			}
+			if !dueTimes["task-a"].Equal(base.Add(10*time.Minute)) || !dueTimes["task-b"].Equal(base.Add(20*time.Minute)) || !dueTimes["task-a"].Before(dueTimes["task-b"]) {
+				t.Fatalf("retry due times = %+v", dueTimes)
+			}
+			assertAttemptHistory(t, eng, id, "task-a", types.TaskAttemptFailed)
+			assertAttemptHistory(t, eng, id, "task-b", types.TaskAttemptFailed)
+
+			if restart {
+				shutdownEngineForTest(t, eng)
+				eng = newEngine()
+			}
+			defer shutdownEngineForTest(t, eng)
+
+			setTime(base.Add(10 * time.Minute))
+			eng.launchRetryWorkflow(id, "task-a")
+			waitForTaskStatuses(t, eng, id, map[string]types.TaskStatus{
+				"task-a": types.TaskSucceeded,
+				"task-b": types.TaskWaitingRetry,
+			})
+			assertAttemptHistory(t, eng, id, "task-a", types.TaskAttemptFailed, types.TaskAttemptSucceeded)
+			assertAttemptHistory(t, eng, id, "task-b", types.TaskAttemptFailed)
+			if got := countFileLines(t, markers["task-a"]); got != 2 {
+				t.Fatalf("task-a executions = %d, want 2", got)
+			}
+			if got := countFileLines(t, markers["task-b"]); got != 1 {
+				t.Fatalf("task-b executions before next_run_at = %d, want 1", got)
+			}
+
+			setTime(base.Add(20 * time.Minute))
+			eng.launchRetryWorkflow(id, "task-b")
+			waitForWorkflowStatus(t, eng, id, types.WorkflowSucceeded)
+			assertAttemptHistory(t, eng, id, "task-a", types.TaskAttemptFailed, types.TaskAttemptSucceeded)
+			assertAttemptHistory(t, eng, id, "task-b", types.TaskAttemptFailed, types.TaskAttemptSucceeded)
+			if got := countFileLines(t, markers["task-b"]); got != 2 {
+				t.Fatalf("task-b executions after next_run_at = %d, want 2", got)
+			}
+		})
+	}
+}
+
 func TestEngine_MaxAttemptsEndsInFinalFailure(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "max-attempts")
 	eng := NewWithStore(testCfg, discardedLogger(), inmemory.New())
@@ -1405,6 +1496,36 @@ tasks:
 `, script, maxAttempts, backoff, backoff, retryOn, exitCodes))
 }
 
+func twoWaitingRetryWorkflow(taskAMarker, taskBMarker string) []byte {
+	command := func(marker string) string {
+		quoted := shellQuote(marker)
+		return "printf 'run\\n' >> " + quoted + "; if [ \"$(wc -l < " + quoted + ")\" -eq 1 ]; then exit 7; fi"
+	}
+	return []byte(fmt.Sprintf(`name: multiple-waiting-retries
+tasks:
+  - id: task-a
+    script: %q
+    retry:
+      max_attempts: 2
+      initial_backoff: "10m"
+      max_backoff: "10m"
+      multiplier: 1
+      jitter: 0
+      retry_on: [EXIT_NON_ZERO]
+      retry_exit_codes: [7]
+  - id: task-b
+    script: %q
+    retry:
+      max_attempts: 2
+      initial_backoff: "20m"
+      max_backoff: "20m"
+      multiplier: 1
+      jitter: 0
+      retry_on: [EXIT_NON_ZERO]
+      retry_exit_codes: [7]
+`, command(taskAMarker), command(taskBMarker)))
+}
+
 func abandonedRetryWorkflow(script string, maxAttempts int, backoff string) []byte {
 	return retryWorkflow(script, maxAttempts, "[ABANDONED]", "[]", backoff)
 }
@@ -1455,6 +1576,48 @@ func waitForTaskStatus(t *testing.T, eng *Engine, workflowID string, want types.
 	}
 	t.Fatalf("workflow %s task status = %s, want %s", workflowID, snapshot.Tasks[0].Status, want)
 	return repository.WorkflowSnapshot{}
+}
+
+func waitForTaskStatuses(t *testing.T, eng *Engine, workflowID string, want map[string]types.TaskStatus) repository.WorkflowSnapshot {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		snapshot, err := eng.GetWorkflowSnapshot(context.Background(), workflowID)
+		if err == nil {
+			remaining := len(want)
+			for _, task := range snapshot.Tasks {
+				if status, ok := want[task.TaskID]; ok && task.Status == status {
+					remaining--
+				}
+			}
+			if remaining == 0 {
+				return snapshot
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	snapshot, err := eng.GetWorkflowSnapshot(context.Background(), workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowSnapshot(%s) error: %v", workflowID, err)
+	}
+	t.Fatalf("workflow %s tasks = %+v, want statuses %+v (workflow=%s error=%q)", workflowID, snapshot.Tasks, want, snapshot.Workflow.Status, snapshot.Workflow.Error)
+	return repository.WorkflowSnapshot{}
+}
+
+func assertAttemptHistory(t *testing.T, eng *Engine, workflowID, taskID string, want ...types.TaskAttemptStatus) {
+	t.Helper()
+	attempts, err := eng.ListTaskAttempts(context.Background(), workflowID, taskID)
+	if err != nil {
+		t.Fatalf("ListTaskAttempts(%s) error: %v", taskID, err)
+	}
+	if len(attempts) != len(want) {
+		t.Fatalf("%s attempts = %+v, want %d", taskID, attempts, len(want))
+	}
+	for index, status := range want {
+		if attempts[index].AttemptNumber != uint32(index+1) || attempts[index].Status != status {
+			t.Fatalf("%s attempt history = %+v, want attempt #%d %s", taskID, attempts, index+1, status)
+		}
+	}
 }
 
 func waitForFile(t *testing.T, path string) string {

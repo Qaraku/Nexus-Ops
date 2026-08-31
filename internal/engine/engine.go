@@ -244,7 +244,7 @@ func (e *Engine) SubmitWorkflow(ctx context.Context, yamlData []byte) (string, e
 	// Before background execution starts, the workflow is queryable as RUNNING
 	// and registered with lifecycle shutdown for cancellation and waiting.
 	go func() {
-		plans := e.runWorkflow(workflowCtx, id, dag)
+		plans := e.runWorkflow(workflowCtx, id, dag, nil)
 		e.lifecycle.finishRun(id)
 		e.scheduleRetryPlans(plans)
 	}()
@@ -313,7 +313,7 @@ func (e *Engine) CancelWorkflow(ctx context.Context, workflowID string) error {
 
 // runWorkflow drives one executable workflow fragment. WAITING_RETRY keeps the
 // workflow active and returns persisted retry plans; terminal runs close subscribers.
-func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orchestrator.DAG) []retryPlan {
+func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orchestrator.DAG, deferredPlans []retryPlan) []retryPlan {
 	terminal := true
 	defer func() {
 		if terminal {
@@ -349,7 +349,7 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 		e.logger.Error("failed to load workflow before scheduling", "workflow_id", workflowID, "error", err)
 		return nil
 	}
-	var plans []retryPlan
+	plans := append([]retryPlan(nil), deferredPlans...)
 	var plansMu sync.Mutex
 	scheduler := e.scheduler.WithWorkflowID(workflowID).WithBeforeExecute(func(taskCtx context.Context, task orchestrator.TaskDef) error {
 		return e.prepareTaskAttempt(taskCtx, workflowID, task.ID)
@@ -383,6 +383,13 @@ func (e *Engine) runWorkflow(ctx context.Context, workflowID string, dag *orches
 		}
 		return action, nil
 	})
+	if len(deferredPlans) > 0 {
+		deferredTaskIDs := make([]string, 0, len(deferredPlans))
+		for _, plan := range deferredPlans {
+			deferredTaskIDs = append(deferredTaskIDs, plan.taskID)
+		}
+		scheduler = scheduler.WithDeferredTasks(deferredTaskIDs)
+	}
 	if workflow.DeadlineAt != nil {
 		scheduler = scheduler.WithWorkflowDeadline(*workflow.DeadlineAt, e.nowUTC)
 	}

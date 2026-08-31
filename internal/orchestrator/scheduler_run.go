@@ -31,19 +31,21 @@ type schedulerRun struct {
 	results    []types.TaskResult
 	inFlight   int
 
-	waitingRetry bool
+	waitingRetry  bool
+	deferredRetry bool
 }
 
 func newSchedulerRun(s *Scheduler, ctx context.Context, cancel context.CancelFunc, dag *DAG, events chan<- types.ExecutionEvent) *schedulerRun {
 	return &schedulerRun{
-		scheduler:  s,
-		ctx:        ctx,
-		cancel:     cancel,
-		dag:        dag,
-		events:     events,
-		resultChan: make(chan scheduledResult, len(dag.Nodes)),
-		ready:      make([]string, 0, len(dag.Nodes)),
-		results:    make([]types.TaskResult, 0, len(dag.Nodes)),
+		scheduler:     s,
+		ctx:           ctx,
+		cancel:        cancel,
+		dag:           dag,
+		events:        events,
+		resultChan:    make(chan scheduledResult, len(dag.Nodes)),
+		ready:         make([]string, 0, len(dag.Nodes)),
+		results:       make([]types.TaskResult, 0, len(dag.Nodes)),
+		deferredRetry: len(s.deferredTasks) > 0,
 	}
 }
 
@@ -52,7 +54,7 @@ func (r *schedulerRun) run() ([]types.TaskResult, error) {
 	r.dispatchReady()
 
 	for !r.dag.Done() || r.inFlight > 0 {
-		if r.waitingRetry && r.inFlight == 0 {
+		if (r.waitingRetry || r.deferredRetry) && r.inFlight == 0 {
 			return r.results, ErrRetryWaiting
 		}
 		if r.inFlight == 0 {
@@ -79,7 +81,12 @@ func (r *schedulerRun) enqueue(taskIDs []string) {
 	if r.waitingRetry || len(taskIDs) == 0 {
 		return
 	}
-	r.ready = append(r.ready, taskIDs...)
+	for _, taskID := range taskIDs {
+		if _, deferred := r.scheduler.deferredTasks[taskID]; deferred {
+			continue
+		}
+		r.ready = append(r.ready, taskID)
+	}
 }
 
 // dispatchReady starts only enough task goroutines to fill the per-workflow

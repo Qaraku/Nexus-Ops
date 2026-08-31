@@ -190,19 +190,28 @@ func (e *Engine) launchRetryWorkflow(workflowID, taskID string) {
 		return
 	}
 	completed := make(map[string]bool)
+	var deferredPlans []retryPlan
+	now := e.nowUTC()
 	for _, snapshot := range tasks {
 		if snapshot.Status == types.TaskSucceeded {
 			completed[snapshot.TaskID] = true
+		}
+		if snapshot.Status == types.TaskWaitingRetry && snapshot.NextRunAt != nil && snapshot.NextRunAt.After(now) {
+			deferredPlans = append(deferredPlans, retryPlan{
+				workflowID: workflowID,
+				taskID:     snapshot.TaskID,
+				nextRunAt:  *snapshot.NextRunAt,
+			})
 		}
 	}
 	if err := markCompletedNodes(dag, completed); err != nil {
 		_ = e.failExpiredRetryWait(workflowID, taskID, "retry dependency snapshot invalid: "+err.Error())
 		return
 	}
-	e.startWorkflowRun(workflowID, dag)
+	e.startWorkflowRun(workflowID, dag, deferredPlans)
 }
 
-func (e *Engine) startWorkflowRun(workflowID string, dag *orchestrator.DAG) {
+func (e *Engine) startWorkflowRun(workflowID string, dag *orchestrator.DAG, deferredPlans []retryPlan) {
 	// Share SubmitWorkflow's submission gate so every registered run is visible
 	// to lifecycle shutdown before the WaitGroup can be observed.
 	releaseSubmission, err := e.lifecycle.guardSubmission()
@@ -216,7 +225,7 @@ func (e *Engine) startWorkflowRun(workflowID string, dag *orchestrator.DAG) {
 	}
 	e.subscribers.openWorkflow(workflowID)
 	go func() {
-		plans := e.runWorkflow(workflowCtx, workflowID, dag)
+		plans := e.runWorkflow(workflowCtx, workflowID, dag, deferredPlans)
 		e.lifecycle.finishRun(workflowID)
 		e.scheduleRetryPlans(plans)
 	}()

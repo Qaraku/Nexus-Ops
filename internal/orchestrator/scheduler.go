@@ -63,6 +63,7 @@ type Scheduler struct {
 	beforeExecute BeforeExecuteFunc
 	beforeLaunch  BeforeLaunchFunc
 	afterExecute  AfterExecuteFunc
+	deferredTasks map[string]struct{}
 
 	logger *slog.Logger
 }
@@ -101,6 +102,24 @@ func (s *Scheduler) WithBeforeLaunch(fn BeforeLaunchFunc) *Scheduler {
 func (s *Scheduler) WithAfterExecute(fn AfterExecuteFunc) *Scheduler {
 	clone := *s
 	clone.afterExecute = fn
+	return &clone
+}
+
+// WithDeferredTasks excludes durable retry waits from this run's ready queue.
+// They remain in the DAG as dependency blockers, and Run returns
+// ErrRetryWaiting after all executable work in this fragment drains.
+func (s *Scheduler) WithDeferredTasks(taskIDs []string) *Scheduler {
+	clone := *s
+	if len(taskIDs) == 0 {
+		clone.deferredTasks = nil
+		return &clone
+	}
+	clone.deferredTasks = make(map[string]struct{}, len(taskIDs))
+	for _, taskID := range taskIDs {
+		if taskID != "" {
+			clone.deferredTasks[taskID] = struct{}{}
+		}
+	}
 	return &clone
 }
 
