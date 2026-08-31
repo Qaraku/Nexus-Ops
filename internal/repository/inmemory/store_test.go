@@ -359,9 +359,10 @@ func TestWorkflowDefinitionDeepCopiesTaskEnvironment(t *testing.T) {
 	env := map[string]string{"MODE": "persisted"}
 	if err := store.SaveWorkflowDefinition(ctx, repository.WorkflowDefinition{
 		WorkflowID: "wf-context", DefinitionHash: "hash", SourceYAML: []byte("source"), CreatedAt: now,
-		Tasks: []repository.WorkflowTaskDefinition{{
-			WorkflowID: "wf-context", TaskID: "task", WorkingDir: "/opt/runbook", Env: env, Script: "true",
-		}},
+		Tasks: []repository.WorkflowTaskDefinition{
+			{WorkflowID: "wf-context", TaskID: "task", WorkingDir: "/opt/runbook", Env: env, Script: "true"},
+			{WorkflowID: "wf-context", TaskID: "task-empty", Env: map[string]string{}, Script: "true"},
+		},
 	}); err != nil {
 		t.Fatalf("SaveWorkflowDefinition() error: %v", err)
 	}
@@ -373,6 +374,9 @@ func TestWorkflowDefinitionDeepCopiesTaskEnvironment(t *testing.T) {
 	}
 	if got := first.Tasks[0].Env["MODE"]; got != "persisted" {
 		t.Fatalf("stored env = %q, want persisted", got)
+	}
+	if first.Tasks[1].Env != nil {
+		t.Fatalf("stored empty env = %#v, want nil", first.Tasks[1].Env)
 	}
 	first.Tasks[0].Env["MODE"] = "mutated-return"
 	second, err := store.GetWorkflowDefinition(ctx, "wf-context")

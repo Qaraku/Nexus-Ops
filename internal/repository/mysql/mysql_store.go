@@ -1347,6 +1347,9 @@ func (s *Store) getWorkflowDefinition(ctx context.Context, exec sqlExecutor, wor
 			if err := json.Unmarshal([]byte(envJSON.String), &task.Env); err != nil {
 				return repository.WorkflowDefinition{}, fmt.Errorf("mysql store: decode env for %q: %w", task.TaskID, err)
 			}
+			if len(task.Env) == 0 {
+				task.Env = nil
+			}
 		}
 		if timeoutNS.Valid {
 			timeout := time.Duration(timeoutNS.Int64)

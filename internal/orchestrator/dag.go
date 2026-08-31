@@ -88,6 +88,7 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 		if err := validateTaskEnv(t.ID, t.Env); err != nil {
 			return nil, err
 		}
+		t.Env = normalizeTaskEnv(t.Env)
 		if t.Timeout != nil && *t.Timeout <= 0 {
 			return nil, fmt.Errorf("orchestrator: task %q has invalid timeout %s", t.ID, t.Timeout.String())
 		}
@@ -148,6 +149,17 @@ func validateTaskEnv(taskID string, env map[string]string) error {
 		}
 	}
 	return nil
+}
+
+func normalizeTaskEnv(env map[string]string) map[string]string {
+	if len(env) == 0 {
+		return nil
+	}
+	normalized := make(map[string]string, len(env))
+	for key, value := range env {
+		normalized[key] = value
+	}
+	return normalized
 }
 
 const (

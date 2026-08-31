@@ -106,6 +106,7 @@ tasks:
 - Local 绝对 `working_dir` 是宿主机绝对路径；相对路径由 CLI 按 workflow 文件所在目录解析为绝对路径后冻结，server 启动目录不参与解析。直接调用 gRPC 时，若 Local Task 使用相对路径，请同时提供绝对且 server 可见的 `workflow_base_dir`。
 - Docker 绝对 `working_dir` 是容器内绝对路径，并覆盖 workspace 的默认 `--workdir`；相对路径按已配置的 `workspace_mount_path` 解析，没有 workspace mount 时拒绝提交。workspace mount 本身仍会保留。
 - 子进程继承执行器基础环境，Task `env` 覆盖普通变量；`NEXUSOPS_WORKFLOW_ID`、`NEXUSOPS_TASK_ID`、`NEXUSOPS_ATTEMPT_ID` 是保留身份变量，用户不能覆盖。
+- 未声明 `env` 与显式 `env: {}` 都表示“没有 Task 覆盖变量”，提交时统一规范化为空定义；非空 `env` 仍完整进入 definition hash 和持久化快照。
 - `working_dir` 和 `env` 都进入不可变 workflow definition；重试和 Engine 重启恢复继续使用提交时冻结的值。未声明这两个字段的旧 Workflow 保持原行为。
 
 ## Docker Executor（可选）

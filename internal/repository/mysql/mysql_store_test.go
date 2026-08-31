@@ -252,20 +252,35 @@ func TestWorkflowDefinitionPersistsTaskExecutionContext(t *testing.T) {
 			nil, nil, nil, nil, nil, nil, nil, nil,
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectExec(regexp.QuoteMeta(queryCreateWorkflowTaskDefinition)).
+		WithArgs(
+			"wf-context", "task-empty", "true", "local", "", "", nil,
+			nil, nil, nil, nil, nil, nil, nil, nil,
+		).
+		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	err := store.SaveWorkflowDefinition(context.Background(), repository.WorkflowDefinition{
 		WorkflowID:     "wf-context",
 		DefinitionHash: "hash",
 		SourceYAML:     []byte("source"),
 		CreatedAt:      createdAt,
-		Tasks: []repository.WorkflowTaskDefinition{{
-			WorkflowID: "wf-context",
-			TaskID:     "task",
-			WorkingDir: "/opt/runbook",
-			Env:        map[string]string{"MODE": "failure", "FOO": "bar"},
-			Script:     "./run.sh",
-			Executor:   types.TaskExecutorLocal,
-		}},
+		Tasks: []repository.WorkflowTaskDefinition{
+			{
+				WorkflowID: "wf-context",
+				TaskID:     "task",
+				WorkingDir: "/opt/runbook",
+				Env:        map[string]string{"MODE": "failure", "FOO": "bar"},
+				Script:     "./run.sh",
+				Executor:   types.TaskExecutorLocal,
+			},
+			{
+				WorkflowID: "wf-context",
+				TaskID:     "task-empty",
+				Env:        map[string]string{},
+				Script:     "true",
+				Executor:   types.TaskExecutorLocal,
+			},
+		},
 	})
 	if err != nil {
 		t.Fatalf("SaveWorkflowDefinition() error: %v", err)
@@ -292,6 +307,10 @@ func TestWorkflowDefinitionLoadsTaskExecutionContext(t *testing.T) {
 			AddRow(
 				"wf-context", "task", "./run.sh", "local", "", "/opt/runbook", `{"MODE":"failure"}`,
 				nil, nil, nil, nil, nil, nil, nil, nil,
+			).
+			AddRow(
+				"wf-context", "task-empty", "true", "local", "", "", `{}`,
+				nil, nil, nil, nil, nil, nil, nil, nil,
 			))
 	mock.ExpectQuery(regexp.QuoteMeta(querySelectWorkflowTaskDependencies)).
 		WithArgs("wf-context").
@@ -301,8 +320,11 @@ func TestWorkflowDefinitionLoadsTaskExecutionContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetWorkflowDefinition() error: %v", err)
 	}
-	if len(definition.Tasks) != 1 || definition.Tasks[0].WorkingDir != "/opt/runbook" || definition.Tasks[0].Env["MODE"] != "failure" {
+	if len(definition.Tasks) != 2 || definition.Tasks[0].WorkingDir != "/opt/runbook" || definition.Tasks[0].Env["MODE"] != "failure" {
 		t.Fatalf("loaded task execution context = %+v", definition.Tasks)
+	}
+	if definition.Tasks[1].TaskID != "task-empty" || definition.Tasks[1].Env != nil {
+		t.Fatalf("loaded empty task env = %#v, want nil", definition.Tasks[1])
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sql expectations not met: %v", err)

@@ -20,6 +20,7 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/repository"
 	repoinmemory "github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
 	"github.com/nexus-ops/nexus-ops/pkg/types"
+	"gopkg.in/yaml.v3"
 )
 
 var (
@@ -712,6 +713,15 @@ func workflowDefinitionFromDAG(workflowID string, sourceYAML []byte, dag *orches
 // fields that actually execute. Source YAML alone cannot attest a resolved
 // default executor or image after an Engine restart.
 func canonicalDefinitionHash(sourceYAML []byte, tasks []repository.WorkflowTaskDefinition) string {
+	normalizedTasks := make([]repository.WorkflowTaskDefinition, len(tasks))
+	for i, task := range tasks {
+		task.Env = cloneTaskEnv(task.Env)
+		normalizedTasks[i] = task
+	}
+	return canonicalDefinitionHashRaw(sourceYAML, normalizedTasks)
+}
+
+func canonicalDefinitionHashRaw(sourceYAML []byte, tasks []repository.WorkflowTaskDefinition) string {
 	payload, err := json.Marshal(struct {
 		SourceYAML []byte                              `json:"source_yaml"`
 		Tasks      []repository.WorkflowTaskDefinition `json:"tasks"`
@@ -730,6 +740,43 @@ func canonicalDefinitionHash(sourceYAML []byte, tasks []repository.WorkflowTaskD
 		}
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(payload))
+}
+
+// canonicalDefinitionHashBeforeEmptyEnvNormalization reconstructs hashes
+// written by the first Task env implementation, where an explicit `env: {}`
+// was hashed as an empty object even though MySQL persisted it as NULL.
+func canonicalDefinitionHashBeforeEmptyEnvNormalization(sourceYAML []byte, tasks []repository.WorkflowTaskDefinition) (string, bool) {
+	var source struct {
+		Tasks []struct {
+			ID  string            `yaml:"id"`
+			Env map[string]string `yaml:"env"`
+		} `yaml:"tasks"`
+	}
+	if err := yaml.Unmarshal(sourceYAML, &source); err != nil {
+		return "", false
+	}
+	explicitEmptyEnv := make(map[string]bool)
+	seen := make(map[string]bool)
+	for _, task := range source.Tasks {
+		if task.ID == "" || seen[task.ID] {
+			return "", false
+		}
+		seen[task.ID] = true
+		if task.Env != nil && len(task.Env) == 0 {
+			explicitEmptyEnv[task.ID] = true
+		}
+	}
+	if len(explicitEmptyEnv) == 0 {
+		return "", false
+	}
+	legacyTasks := make([]repository.WorkflowTaskDefinition, len(tasks))
+	for i, task := range tasks {
+		if explicitEmptyEnv[task.TaskID] && len(task.Env) == 0 {
+			task.Env = map[string]string{}
+		}
+		legacyTasks[i] = task
+	}
+	return canonicalDefinitionHashRaw(sourceYAML, legacyTasks), true
 }
 
 // canonicalDefinitionHashV1 reproduces the canonical snapshot format used
@@ -782,6 +829,9 @@ func definitionHashMatches(definition repository.WorkflowDefinition) bool {
 	if definition.DefinitionHash == canonicalDefinitionHash(definition.SourceYAML, definition.Tasks) {
 		return true
 	}
+	if hash, ok := canonicalDefinitionHashBeforeEmptyEnvNormalization(definition.SourceYAML, definition.Tasks); ok && definition.DefinitionHash == hash {
+		return true
+	}
 	for _, task := range definition.Tasks {
 		if task.WorkingDir != "" || len(task.Env) != 0 {
 			return false
@@ -806,7 +856,7 @@ func cloneRetryPolicy(policy *types.RetryPolicy) *types.RetryPolicy {
 }
 
 func cloneTaskEnv(env map[string]string) map[string]string {
-	if env == nil {
+	if len(env) == 0 {
 		return nil
 	}
 	cloned := make(map[string]string, len(env))

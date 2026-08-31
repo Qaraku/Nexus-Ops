@@ -1177,7 +1177,7 @@ func cloneDefinition(definition repository.WorkflowDefinition) repository.Workfl
 }
 
 func cloneStringMap(src map[string]string) map[string]string {
-	if src == nil {
+	if len(src) == 0 {
 		return nil
 	}
 	cloned := make(map[string]string, len(src))

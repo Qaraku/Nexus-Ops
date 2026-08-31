@@ -194,6 +194,26 @@ tasks:
 	}
 }
 
+func TestParseWorkflow_NormalizesExplicitEmptyTaskEnv(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		env  string
+	}{
+		{name: "omitted"},
+		{name: "explicit empty", env: "    env: {}\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dag, err := ParseWorkflow([]byte("name: empty-env\ntasks:\n  - id: task\n" + test.env + "    script: true\n"))
+			if err != nil {
+				t.Fatalf("ParseWorkflow() error: %v", err)
+			}
+			if dag.Nodes["task"].Task.Env != nil {
+				t.Fatalf("normalized empty env = %#v, want nil", dag.Nodes["task"].Task.Env)
+			}
+		})
+	}
+}
+
 func TestParseWorkflow_RejectsReservedExecutionIdentityEnv(t *testing.T) {
 	for _, key := range []string{EnvWorkflowID, EnvTaskID, EnvAttemptID} {
 		t.Run(key, func(t *testing.T) {
