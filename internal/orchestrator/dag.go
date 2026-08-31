@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nexus-ops/nexus-ops/pkg/types"
 	"gopkg.in/yaml.v3"
@@ -33,6 +34,8 @@ var reservedExecutionEnv = map[string]struct{}{
 	EnvTaskID:     {},
 	EnvAttemptID:  {},
 }
+
+const maxWorkingDirCharacters = 4096
 
 // WorkflowDef is the top-level user workflow definition.
 type WorkflowDef struct {
@@ -79,8 +82,8 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 		if strings.TrimSpace(t.Script) == "" {
 			return nil, fmt.Errorf("orchestrator: task %q missing script", t.ID)
 		}
-		if strings.ContainsRune(t.WorkingDir, '\x00') {
-			return nil, fmt.Errorf("orchestrator: task %q working_dir contains NUL", t.ID)
+		if err := ValidateWorkingDir(t.ID, t.WorkingDir); err != nil {
+			return nil, err
 		}
 		if err := validateTaskEnv(t.ID, t.Env); err != nil {
 			return nil, err
@@ -115,6 +118,21 @@ func BuildDAG(def WorkflowDef) (*DAG, error) {
 	}
 
 	return dag, nil
+}
+
+// ValidateWorkingDir keeps workflow validation aligned with the MySQL
+// VARCHAR(4096) definition before a backend is selected or data is persisted.
+func ValidateWorkingDir(taskID, workingDir string) error {
+	if !utf8.ValidString(workingDir) {
+		return fmt.Errorf("orchestrator: task %q working_dir is not valid UTF-8", taskID)
+	}
+	if strings.ContainsRune(workingDir, '\x00') {
+		return fmt.Errorf("orchestrator: task %q working_dir contains NUL", taskID)
+	}
+	if utf8.RuneCountInString(workingDir) > maxWorkingDirCharacters {
+		return fmt.Errorf("orchestrator: task %q working_dir exceeds %d characters", taskID, maxWorkingDirCharacters)
+	}
+	return nil
 }
 
 func validateTaskEnv(taskID string, env map[string]string) error {

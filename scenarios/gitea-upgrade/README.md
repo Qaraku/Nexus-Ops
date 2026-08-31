@@ -149,7 +149,7 @@ The runbook is intentionally suitable for an operator, Shell, or Codex. **Shell 
 
 ## 通过 Nexus-Ops 执行现有 Runbook
 
-Nexus-Ops task 不重写升级步骤，只从仓库根目录调用现有 `run.sh baseline`：
+Nexus-Ops task 不重写升级步骤。Workflow 以自身文件目录作为相对 `working_dir` 的解析基准，再调用现有 `./run.sh baseline`。下面的相对命令从 repository root 发出仅为方便；nexus-server 进程可以从任意目录启动：
 
 ```bash
 ./bin/nexus-server -config scenarios/nexus-ops-config.yaml
@@ -163,4 +163,4 @@ Nexus-Ops task 不重写升级步骤，只从仓库根目录调用现有 `run.sh
   workflow logs <attempt-id> --limit 100 --forward
 ```
 
-当前 local executor 继承 server 进程的 working directory；因此 server 必须从仓库根目录启动。Workflow 只增加持久化的 Workflow/Attempt 状态、exit result 和 stdout/stderr 查询，Gitea 版本、backup、migration 与 validation 语义仍完全由 `run.sh` 负责。
+Workflow 提交时会把 Task `working_dir` 冻结为 server 可见的绝对路径，local executor 通过子进程 `cwd` 使用该路径，不再继承 nexus-server 的启动目录。Workflow 只增加持久化的 Workflow/Attempt 状态、exit result 和 stdout/stderr 查询，Gitea 版本、backup、migration 与 validation 语义仍完全由 `run.sh` 负责。

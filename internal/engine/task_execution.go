@@ -111,6 +111,9 @@ func (x *taskExecution) resolve(dag *orchestrator.DAG, localBaseDir string) erro
 				return fmt.Errorf("engine: task %q executor %q: %w", task.ID, task.Executor, err)
 			}
 		}
+		if err := orchestrator.ValidateWorkingDir(task.ID, task.WorkingDir); err != nil {
+			return fmt.Errorf("engine: task %q executor %q: %w", task.ID, task.Executor, err)
+		}
 	}
 	return nil
 }

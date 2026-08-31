@@ -204,3 +204,27 @@ func TestParseWorkflow_RejectsReservedExecutionIdentityEnv(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildDAG_ValidatesWorkingDirStorageLimit(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		workingDir string
+		wantError  bool
+	}{
+		{name: "maximum characters", workingDir: strings.Repeat("界", maxWorkingDirCharacters)},
+		{name: "over maximum characters", workingDir: strings.Repeat("界", maxWorkingDirCharacters+1), wantError: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := BuildDAG(WorkflowDef{Tasks: []TaskDef{{ID: "task", WorkingDir: test.workingDir, Script: "true"}}})
+			if test.wantError {
+				if err == nil || !strings.Contains(err.Error(), "working_dir exceeds 4096 characters") {
+					t.Fatalf("BuildDAG() error = %v, want working_dir length rejection", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("BuildDAG() error: %v", err)
+			}
+		})
+	}
+}

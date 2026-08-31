@@ -254,6 +254,12 @@ func TestTaskExecution_ResolvesWorkingDirSemantics(t *testing.T) {
 			wantErrText: "explicit workflow base directory",
 		},
 		{
+			name:        "local-normalized-path-exceeds-storage-limit",
+			task:        orchestrator.TaskDef{ID: "task", Script: "true", Executor: types.TaskExecutorLocal, WorkingDir: "0123456789"},
+			baseDir:     "/" + strings.Repeat("a", 4090),
+			wantErrText: "working_dir exceeds 4096 characters",
+		},
+		{
 			name: "docker-relative-to-workspace",
 			cfg: config.ExecutionConfig{Docker: config.DockerExecutorConfig{
 				DefaultImage: "bash:5.2", WorkspaceHostPath: "/host/workspace", WorkspaceMountPath: "/workspace",

@@ -114,7 +114,9 @@ usage() {
   cat <<'EOF_USAGE'
 Usage: scenarios/verify-nexus-runbooks.sh [all|gitea|miniflux-control|miniflux-failure]
 
-The Nexus-Ops server must already be running from the repository root with:
+The Nexus-Ops server must already be running with the host-local profile and
+access to the Docker daemon. Its startup directory is irrelevant; this relative
+command is only a repository-root shell example:
   ./bin/nexus-server -config scenarios/nexus-ops-config.yaml
 
 Evidence is written to scenarios/.nexus-verification by default.
