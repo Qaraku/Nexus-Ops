@@ -40,6 +40,8 @@ Commands:
 
 Environment:
   MINIFLUX_CONTROL_PORT, MINIFLUX_FAILURE_PORT, MINIFLUX_ARTIFACT_DIR
+  MINIFLUX_PROPAGATE_MIGRATION_FAILURE=1 returns the captured real migration
+  exit code after the failure invariants have been verified.
 USAGE_EOF
 }
 
@@ -260,6 +262,10 @@ run_failure() {
   echo "schema_version_after_failure=$schema_version" >> "$FAILURE_ARTIFACTS/manifest"
   echo "failure environment passed: real Miniflux migration v119 rejected hstore owner=$owner"
   echo "database remains at schema version $schema_version after the failed migration; 2.2.14 service is not healthy"
+  if [[ "${MINIFLUX_PROPAGATE_MIGRATION_FAILURE:-0}" == 1 ]]; then
+    echo "propagating real Miniflux migration exit code: $rc" >&2
+    return "$rc"
+  fi
 }
 
 status() {

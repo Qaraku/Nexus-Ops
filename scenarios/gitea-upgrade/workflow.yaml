@@ -1,0 +1,8 @@
+name: gitea-upgrade-real-runbook
+tasks:
+  - id: gitea-upgrade-runbook
+    executor: local
+    timeout: "40m"
+    script: |
+      set -euo pipefail
+      ./scenarios/gitea-upgrade/run.sh baseline

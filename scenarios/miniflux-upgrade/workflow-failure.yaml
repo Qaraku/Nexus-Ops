@@ -1,0 +1,9 @@
+name: miniflux-upgrade-failure-real-runbook
+tasks:
+  - id: miniflux-upgrade-failure
+    executor: local
+    timeout: "40m"
+    script: |
+      set -euo pipefail
+      ./scenarios/miniflux-upgrade/run.sh reset
+      MINIFLUX_PROPAGATE_MIGRATION_FAILURE=1 ./scenarios/miniflux-upgrade/run.sh failure

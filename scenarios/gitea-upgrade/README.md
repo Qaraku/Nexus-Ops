@@ -146,3 +146,21 @@ The runbook is intentionally suitable for an operator, Shell, or Codex. **Shell 
 - Gitea “Upgrade from an old Gitea”: https://docs.gitea.com/installation/upgrade-from-gitea/
 - Gitea “Backup and Restore”: https://docs.gitea.com/administration/backup-and-restore/
 - Gitea “Database Preparation”: https://docs.gitea.com/installation/database-prep/
+
+## 通过 Nexus-Ops 执行现有 Runbook
+
+Nexus-Ops task 不重写升级步骤，只从仓库根目录调用现有 `run.sh baseline`：
+
+```bash
+./bin/nexus-server -config scenarios/nexus-ops-config.yaml
+./bin/nexus-cli --no-color --server localhost:15051 \
+  workflow submit scenarios/gitea-upgrade/workflow.yaml
+
+./bin/nexus-cli --no-color --server localhost:15051 workflow status <workflow-id> --raw
+./bin/nexus-cli --no-color --server localhost:15051 \
+  workflow attempts <workflow-id> gitea-upgrade-runbook --raw
+./bin/nexus-cli --no-color --server localhost:15051 \
+  workflow logs <attempt-id> --limit 100 --forward
+```
+
+当前 local executor 继承 server 进程的 working directory；因此 server 必须从仓库根目录启动。Workflow 只增加持久化的 Workflow/Attempt 状态、exit result 和 stdout/stderr 查询，Gitea 版本、backup、migration 与 validation 语义仍完全由 `run.sh` 负责。

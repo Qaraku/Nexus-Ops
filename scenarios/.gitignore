@@ -1,3 +1,4 @@
 gitea-upgrade/artifacts/
 gitea-upgrade/.tmp/
 miniflux-upgrade/artifacts/
+.nexus-verification/

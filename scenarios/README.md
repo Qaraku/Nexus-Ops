@@ -24,6 +24,17 @@
 - [Gitea upgrade](./gitea-upgrade/README.md)：真实 Gitea 1.26.4 → 1.27.0 有状态升级，含 PostgreSQL native backup、repository `git fsck`、真实 Git commits、Issue 和 APP_DATA_PATH marker。
 - [Miniflux upgrade](./miniflux-upgrade/README.md)：真实 Miniflux 2.2.13 → 2.2.14 control upgrade，以及 PostgreSQL hstore ownership migration failure。
 
+## Nexus-Ops 托管验证
+
+从仓库根目录启动 `nexus-server` 后，可用一个 CLI glue 脚本依次提交并校验 Gitea success、Miniflux control success 和 Miniflux real failure：
+
+```bash
+./bin/nexus-server -config scenarios/nexus-ops-config.yaml
+./scenarios/verify-nexus-runbooks.sh all
+```
+
+该脚本只负责 submit、轮询、Attempt/log 查询与断言；upgrade/migration 业务逻辑仍只存在于两个 scenario 的 `run.sh` 中。临时证据写入被忽略的 `scenarios/.nexus-verification/`。
+
 ## Nexus-Ops capability gap
 
 见 [Nexus-Ops Capability Gap](./NEXUS-OPS-CAPABILITY-GAP.md)。该文件只记录真实 workload 暴露的缺口，本轮不实现解决方案。

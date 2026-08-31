@@ -133,3 +133,33 @@ artifacts/failure/service.log
 - Miniflux configuration parameters: https://miniflux.app/docs/configuration.html
 - Miniflux 2.2.14 release: https://github.com/miniflux/v2/releases/tag/2.2.14
 - Real hstore ownership incident: https://github.com/miniflux/v2/issues/3854
+
+## 通过 Nexus-Ops 执行现有 Runbook
+
+从仓库根目录启动 host-local Nexus-Ops profile：
+
+```bash
+./bin/nexus-server -config scenarios/nexus-ops-config.yaml
+```
+
+Control path 直接调用现有 `reset` 和 `control` command：
+
+```bash
+./bin/nexus-cli --no-color --server localhost:15051 \
+  workflow submit scenarios/miniflux-upgrade/workflow-control.yaml
+```
+
+Failure path 仍调用现有 `failure` command。唯一 glue 是设置 `MINIFLUX_PROPAGATE_MIGRATION_FAILURE=1`：脚本完成真实 migration failure、owner/schema/log 断言后，将捕获到的真实 migration exit code 返回给 Nexus-Ops，因此 Workflow/Attempt 为 `FAILED`，而不是用假的 `exit 1` 注入失败。
+
+```bash
+./bin/nexus-cli --no-color --server localhost:15051 \
+  workflow submit scenarios/miniflux-upgrade/workflow-failure.yaml
+
+./bin/nexus-cli --no-color --server localhost:15051 workflow status <workflow-id> --raw
+./bin/nexus-cli --no-color --server localhost:15051 \
+  workflow attempts <workflow-id> miniflux-upgrade-failure --raw
+./bin/nexus-cli --no-color --server localhost:15051 \
+  workflow logs <attempt-id> --limit 100 --forward
+```
+
+与 Gitea 相同，Workflow 不理解 Miniflux version、hstore ownership 或 recovery；这些事实继续由 `run.sh` 和真实 PostgreSQL/Miniflux 进程产生。

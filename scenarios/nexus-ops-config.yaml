@@ -1,0 +1,19 @@
+# Host-local profile for the real upgrade runbooks. Start nexus-server from the
+# repository root so the workflow scripts' relative paths resolve.
+server:
+  grpc_port: 15051
+  ws_port: 18080
+  health_port: 18086
+  log_level: "info"
+
+orchestrator:
+  max_concurrent_tasks: 2
+  max_concurrent_tasks_per_workflow: 1
+  workflow_timeout: "45m"
+  task_timeout: "40m"
+  scheduler_buffer_size: 100
+
+execution:
+  default_executor: local
+  max_captured_output_bytes: 1048576
+  max_log_bytes_per_attempt: 4194304
