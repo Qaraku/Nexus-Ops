@@ -193,14 +193,15 @@ func (h *handler) CancelWorkflow(ctx context.Context, req *pb.CancelWorkflowRequ
 	if req.GetWorkflowId() == "" {
 		return nil, status.Error(codes.InvalidArgument, "workflow_id is required")
 	}
-	if err := h.engine.CancelWorkflow(ctx, req.GetWorkflowId()); err != nil {
+	workflowStatus, err := h.engine.CancelWorkflow(ctx, req.GetWorkflowId())
+	if err != nil {
 		if errors.Is(err, repository.ErrWorkflowNotFound) {
 			return nil, status.Errorf(codes.NotFound, "%v", err)
 		}
 		h.logger.Error("CancelWorkflow failed", "workflow_id", req.GetWorkflowId(), "error", err)
 		return nil, status.Errorf(codes.Internal, "cancel workflow: %v", err)
 	}
-	return &pb.CancelWorkflowResponse{WorkflowId: req.GetWorkflowId(), Status: string(types.WorkflowCancelled)}, nil
+	return &pb.CancelWorkflowResponse{WorkflowId: req.GetWorkflowId(), Status: string(workflowStatus)}, nil
 }
 
 // ListTaskAttempts exposes immutable per-execution outcomes; it never returns

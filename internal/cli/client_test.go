@@ -171,7 +171,7 @@ func TestSubmitWorkflow(t *testing.T) {
 }
 
 func TestCancelWorkflow(t *testing.T) {
-	mock := &mockServer{}
+	mock := &mockServer{cancelResp: &pb.CancelWorkflowResponse{WorkflowId: "wf-test-123", Status: "SUCCEEDED"}}
 	client, cleanup := startMockServer(t, mock)
 	defer cleanup()
 
@@ -182,8 +182,8 @@ func TestCancelWorkflow(t *testing.T) {
 	if mock.cancelReq == nil || mock.cancelReq.GetWorkflowId() != "wf-test-123" {
 		t.Fatalf("cancel request = %+v, want workflow_id wf-test-123", mock.cancelReq)
 	}
-	if id != "wf-test-123" || workflowStatus != "CANCELLED" {
-		t.Fatalf("CancelWorkflow() = (%q, %q), want (wf-test-123, CANCELLED)", id, workflowStatus)
+	if id != "wf-test-123" || workflowStatus != "SUCCEEDED" {
+		t.Fatalf("CancelWorkflow() = (%q, %q), want (wf-test-123, SUCCEEDED)", id, workflowStatus)
 	}
 }
 

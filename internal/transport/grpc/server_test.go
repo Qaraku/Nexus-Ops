@@ -15,6 +15,7 @@ import (
 	"github.com/nexus-ops/nexus-ops/internal/engine"
 	"github.com/nexus-ops/nexus-ops/internal/repository"
 	"github.com/nexus-ops/nexus-ops/internal/repository/inmemory"
+	"github.com/nexus-ops/nexus-ops/pkg/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
@@ -235,6 +236,93 @@ tasks:
 	second, err := client.CancelWorkflow(context.Background(), &pb.CancelWorkflowRequest{WorkflowId: submit.GetWorkflowId()})
 	if err != nil || second.GetStatus() != "CANCELLED" {
 		t.Fatalf("second CancelWorkflow() = %+v, %v", second, err)
+	}
+}
+
+func TestGRPC_CancelWorkflow_TerminalResponseMatchesPersistedStatus(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	for _, workflowStatus := range []types.WorkflowStatus{
+		types.WorkflowSucceeded,
+		types.WorkflowFailed,
+		types.WorkflowCancelled,
+	} {
+		t.Run(string(workflowStatus), func(t *testing.T) {
+			store := inmemory.New()
+			eng := engine.NewWithStore(testCfg, logger, store)
+			workflowID := "wf-terminal-" + strings.ToLower(string(workflowStatus))
+			now := time.Now().UTC()
+			if err := store.SaveWorkflow(context.Background(), repository.Workflow{
+				WorkflowID: workflowID, Status: workflowStatus, Version: 1,
+				SubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatalf("SaveWorkflow() error: %v", err)
+			}
+
+			response, err := (&handler{engine: eng, logger: logger}).CancelWorkflow(context.Background(), &pb.CancelWorkflowRequest{WorkflowId: workflowID})
+			if err != nil {
+				t.Fatalf("CancelWorkflow() error: %v", err)
+			}
+			if response.GetStatus() != string(workflowStatus) {
+				t.Fatalf("CancelWorkflow() status = %s, want %s", response.GetStatus(), workflowStatus)
+			}
+			persisted, err := store.GetWorkflow(context.Background(), workflowID)
+			if err != nil || persisted.Status != workflowStatus {
+				t.Fatalf("persisted workflow = %+v, %v; want status %s", persisted, err, workflowStatus)
+			}
+		})
+	}
+}
+
+type failingCancelTaskQueryStore struct {
+	repository.Store
+	remaining int
+}
+
+func (s *failingCancelTaskQueryStore) GetWorkflowTasks(ctx context.Context, workflowID string) ([]repository.WorkflowTask, error) {
+	if s.remaining > 0 {
+		s.remaining--
+		return nil, errors.New("injected post-cancel task query failure")
+	}
+	return s.Store.GetWorkflowTasks(ctx, workflowID)
+}
+
+func TestGRPC_CancelWorkflow_PostTransitionFailureRemainsConvergent(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	base := inmemory.New()
+	store := &failingCancelTaskQueryStore{Store: base}
+	eng := engine.NewWithStore(testCfg, logger, store)
+	now := time.Now().UTC()
+	if err := base.SaveWorkflow(context.Background(), repository.Workflow{
+		WorkflowID: "wf-post-transition", Status: types.WorkflowRunning, Version: 1,
+		SubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("SaveWorkflow() error: %v", err)
+	}
+	if err := base.UpsertTask(context.Background(), repository.WorkflowTask{
+		WorkflowID: "wf-post-transition", TaskID: "pending", Status: types.TaskPending, Version: 1,
+		CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("UpsertTask() error: %v", err)
+	}
+	store.remaining = 1
+	h := &handler{engine: eng, logger: logger}
+
+	_, err := h.CancelWorkflow(context.Background(), &pb.CancelWorkflowRequest{WorkflowId: "wf-post-transition"})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("first CancelWorkflow() code = %s, want %s (error=%v)", status.Code(err), codes.Internal, err)
+	}
+	first, err := base.GetWorkflowSnapshot(context.Background(), "wf-post-transition")
+	if err != nil || first.Workflow.Status != types.WorkflowCancelled || len(first.Tasks) != 1 || first.Tasks[0].Status != types.TaskPending {
+		t.Fatalf("snapshot after injected failure = %+v, %v", first, err)
+	}
+
+	response, err := h.CancelWorkflow(context.Background(), &pb.CancelWorkflowRequest{WorkflowId: "wf-post-transition"})
+	if err != nil || response.GetStatus() != string(types.WorkflowCancelled) {
+		t.Fatalf("second CancelWorkflow() = %+v, %v", response, err)
+	}
+	second, err := base.GetWorkflowSnapshot(context.Background(), "wf-post-transition")
+	if err != nil || len(second.Tasks) != 1 || second.Tasks[0].Status != types.TaskCancelled {
+		t.Fatalf("snapshot after convergence = %+v, %v", second, err)
 	}
 }
 

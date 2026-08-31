@@ -265,7 +265,7 @@ func cancelCmd() *cobra.Command {
 				return err
 			}
 
-			f.WorkflowCancelled(id, status)
+			f.WorkflowCancelResult(id, status)
 			return nil
 		},
 	}

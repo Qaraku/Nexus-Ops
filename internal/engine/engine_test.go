@@ -535,8 +535,12 @@ func TestEngine_CancelWorkflowStopsLocalProcessGroup(t *testing.T) {
 		t.Fatalf("invalid child pid %q: %v", pidText, err)
 	}
 
-	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+	cancelStatus, err := eng.CancelWorkflow(context.Background(), id)
+	if err != nil {
 		t.Fatalf("CancelWorkflow() error: %v", err)
+	}
+	if cancelStatus != types.WorkflowCancelled {
+		t.Fatalf("CancelWorkflow() status = %s, want %s", cancelStatus, types.WorkflowCancelled)
 	}
 	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
 	waitForTaskStatus(t, eng, id, types.TaskCancelled)
@@ -546,8 +550,12 @@ func TestEngine_CancelWorkflowStopsLocalProcessGroup(t *testing.T) {
 	if err != nil || len(attempts) != 1 || attempts[0].Status != types.TaskAttemptCancelled {
 		t.Fatalf("cancelled local attempts = %+v, %v", attempts, err)
 	}
-	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+	cancelStatus, err = eng.CancelWorkflow(context.Background(), id)
+	if err != nil {
 		t.Fatalf("second CancelWorkflow() error: %v", err)
+	}
+	if cancelStatus != types.WorkflowCancelled {
+		t.Fatalf("second CancelWorkflow() status = %s, want %s", cancelStatus, types.WorkflowCancelled)
 	}
 }
 
@@ -585,7 +593,7 @@ tasks:
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
 	waitForFile(t, startedPath)
-	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+	if _, err := eng.CancelWorkflow(context.Background(), id); err != nil {
 		t.Fatalf("CancelWorkflow() error: %v", err)
 	}
 	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
@@ -658,7 +666,7 @@ tasks:
 		}
 	}
 
-	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+	if _, err := eng.CancelWorkflow(context.Background(), id); err != nil {
 		t.Fatalf("CancelWorkflow() error: %v", err)
 	}
 	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
@@ -674,29 +682,139 @@ tasks:
 	}
 }
 
-func TestEngine_CancelTerminalWorkflowIsIdempotent(t *testing.T) {
-	eng := New(testCfg, discardedLogger())
+func TestEngine_CancelWorkflowRetryConvergesAfterTaskQueryFailure(t *testing.T) {
+	base := inmemory.New()
+	store := &cancelFaultStore{Store: base, failTaskQueries: 1}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
 	defer shutdownEngineForTest(t, eng)
+	seedCancellationWorkflow(t, base, "wf-query-failure", map[string]types.TaskStatus{
+		"retry": types.TaskWaitingRetry,
+	})
 
-	tests := []struct {
-		name   string
-		script string
-		want   types.WorkflowStatus
-	}{
-		{name: "succeeded", script: "true", want: types.WorkflowSucceeded},
-		{name: "failed", script: "exit 1", want: types.WorkflowFailed},
+	got, err := eng.CancelWorkflow(context.Background(), "wf-query-failure")
+	if err == nil || !strings.Contains(err.Error(), "injected cancel task query failure") {
+		t.Fatalf("first CancelWorkflow() = (%s, %v), want post-transition query failure", got, err)
 	}
-	for _, tt := range tests {
+	if got != types.WorkflowCancelled {
+		t.Fatalf("first CancelWorkflow() status = %s, want %s", got, types.WorkflowCancelled)
+	}
+	assertCancellationSnapshot(t, base, "wf-query-failure", types.WorkflowCancelled, map[string]types.TaskStatus{
+		"retry": types.TaskWaitingRetry,
+	})
+
+	got, err = eng.CancelWorkflow(context.Background(), "wf-query-failure")
+	if err != nil || got != types.WorkflowCancelled {
+		t.Fatalf("second CancelWorkflow() = (%s, %v), want CANCELLED success", got, err)
+	}
+	assertCancellationSnapshot(t, base, "wf-query-failure", types.WorkflowCancelled, map[string]types.TaskStatus{
+		"retry": types.TaskCancelled,
+	})
+}
+
+func TestEngine_CancelWorkflowRetryConvergesAfterPartialTaskFailure(t *testing.T) {
+	base := inmemory.New()
+	store := &cancelFaultStore{
+		Store:                 base,
+		failCancelTransitions: map[string]int{"task-b": 1},
+	}
+	eng := NewWithStore(testCfg, discardedLogger(), store)
+	defer shutdownEngineForTest(t, eng)
+	seedCancellationWorkflow(t, base, "wf-partial-failure", map[string]types.TaskStatus{
+		"task-a": types.TaskPending,
+		"task-b": types.TaskWaitingRetry,
+	})
+
+	got, err := eng.CancelWorkflow(context.Background(), "wf-partial-failure")
+	if err == nil || !strings.Contains(err.Error(), "injected cancel task transition failure") {
+		t.Fatalf("first CancelWorkflow() = (%s, %v), want partial task failure", got, err)
+	}
+	assertCancellationSnapshot(t, base, "wf-partial-failure", types.WorkflowCancelled, map[string]types.TaskStatus{
+		"task-a": types.TaskCancelled,
+		"task-b": types.TaskWaitingRetry,
+	})
+
+	got, err = eng.CancelWorkflow(context.Background(), "wf-partial-failure")
+	if err != nil || got != types.WorkflowCancelled {
+		t.Fatalf("second CancelWorkflow() = (%s, %v), want CANCELLED success", got, err)
+	}
+	assertCancellationSnapshot(t, base, "wf-partial-failure", types.WorkflowCancelled, map[string]types.TaskStatus{
+		"task-a": types.TaskCancelled,
+		"task-b": types.TaskCancelled,
+	})
+}
+
+func TestEngine_CancelWorkflowRetriesVersionConflict(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		conflicts       int
+		firstCallErrors bool
+	}{
+		{name: "transient conflict", conflicts: 1},
+		{name: "retry budget exhausted then repeated cancel", conflicts: stateTransitionMaxAttempts, firstCallErrors: true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			id, err := eng.SubmitWorkflow(context.Background(), workflowWithScript(tt.script))
-			if err != nil {
-				t.Fatalf("SubmitWorkflow() error: %v", err)
+			base := inmemory.New()
+			store := &cancelFaultStore{
+				Store:                     base,
+				conflictCancelTransitions: map[string]int{"task": tt.conflicts},
 			}
-			waitForWorkflowStatus(t, eng, id, tt.want)
-			if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+			eng := NewWithStore(testCfg, discardedLogger(), store)
+			defer shutdownEngineForTest(t, eng)
+			workflowID := "wf-version-conflict-" + strings.ReplaceAll(tt.name, " ", "-")
+			seedCancellationWorkflow(t, base, workflowID, map[string]types.TaskStatus{
+				"task": types.TaskPending,
+			})
+
+			got, err := eng.CancelWorkflow(context.Background(), workflowID)
+			if tt.firstCallErrors {
+				if got != types.WorkflowCancelled || !errors.Is(err, repository.ErrVersionConflict) {
+					t.Fatalf("first CancelWorkflow() = (%s, %v), want CANCELLED/version conflict", got, err)
+				}
+				assertCancellationSnapshot(t, base, workflowID, types.WorkflowCancelled, map[string]types.TaskStatus{
+					"task": types.TaskPending,
+				})
+				got, err = eng.CancelWorkflow(context.Background(), workflowID)
+			}
+			if err != nil || got != types.WorkflowCancelled {
+				t.Fatalf("converged CancelWorkflow() = (%s, %v), want CANCELLED success", got, err)
+			}
+			assertCancellationSnapshot(t, base, workflowID, types.WorkflowCancelled, map[string]types.TaskStatus{
+				"task": types.TaskCancelled,
+			})
+		})
+	}
+}
+
+func TestEngine_CancelTerminalWorkflowIsIdempotent(t *testing.T) {
+	for _, workflowStatus := range []types.WorkflowStatus{
+		types.WorkflowSucceeded,
+		types.WorkflowFailed,
+		types.WorkflowCancelled,
+	} {
+		t.Run(string(workflowStatus), func(t *testing.T) {
+			store := inmemory.New()
+			eng := NewWithStore(testCfg, discardedLogger(), store)
+			defer shutdownEngineForTest(t, eng)
+			workflowID := "wf-terminal-" + strings.ToLower(string(workflowStatus))
+			now := time.Now().UTC()
+			if err := store.SaveWorkflow(context.Background(), repository.Workflow{
+				WorkflowID: workflowID, Status: workflowStatus, Version: 1,
+				SubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+			}); err != nil {
+				t.Fatalf("SaveWorkflow() error: %v", err)
+			}
+
+			got, err := eng.CancelWorkflow(context.Background(), workflowID)
+			if err != nil {
 				t.Fatalf("CancelWorkflow() error: %v", err)
 			}
-			waitForWorkflowStatus(t, eng, id, tt.want)
+			if got != workflowStatus {
+				t.Fatalf("CancelWorkflow() status = %s, want %s", got, workflowStatus)
+			}
+			persisted, err := store.GetWorkflow(context.Background(), workflowID)
+			if err != nil || persisted.Status != workflowStatus {
+				t.Fatalf("persisted workflow = %+v, %v; want status %s", persisted, err, workflowStatus)
+			}
 		})
 	}
 }
@@ -1455,7 +1573,7 @@ func TestEngine_CancelRetryWaitPreventsSecondExecution(t *testing.T) {
 		t.Fatalf("SubmitWorkflow() error: %v", err)
 	}
 	waitForTaskStatus(t, eng, id, types.TaskWaitingRetry)
-	if err := eng.CancelWorkflow(context.Background(), id); err != nil {
+	if _, err := eng.CancelWorkflow(context.Background(), id); err != nil {
 		t.Fatalf("CancelWorkflow() error: %v", err)
 	}
 	waitForWorkflowStatus(t, eng, id, types.WorkflowCancelled)
@@ -1731,6 +1849,94 @@ func countFileLines(t *testing.T, path string) int {
 		t.Fatalf("ReadFile(%s) error: %v", path, err)
 	}
 	return len(strings.Fields(strings.TrimSpace(string(data))))
+}
+
+type cancelFaultStore struct {
+	repository.Store
+
+	mu                        sync.Mutex
+	failTaskQueries           int
+	failCancelTransitions     map[string]int
+	conflictCancelTransitions map[string]int
+}
+
+func (s *cancelFaultStore) GetWorkflowTasks(ctx context.Context, workflowID string) ([]repository.WorkflowTask, error) {
+	s.mu.Lock()
+	if s.failTaskQueries > 0 {
+		s.failTaskQueries--
+		s.mu.Unlock()
+		return nil, errors.New("injected cancel task query failure")
+	}
+	s.mu.Unlock()
+	return s.Store.GetWorkflowTasks(ctx, workflowID)
+}
+
+func (s *cancelFaultStore) TransitionTaskStatus(ctx context.Context, transition repository.TaskStatusTransition) (repository.WorkflowTask, error) {
+	if transition.ToStatus == types.TaskCancelled {
+		s.mu.Lock()
+		if remaining := s.failCancelTransitions[transition.TaskID]; remaining > 0 {
+			s.failCancelTransitions[transition.TaskID] = remaining - 1
+			s.mu.Unlock()
+			return repository.WorkflowTask{}, errors.New("injected cancel task transition failure")
+		}
+		if remaining := s.conflictCancelTransitions[transition.TaskID]; remaining > 0 {
+			s.conflictCancelTransitions[transition.TaskID] = remaining - 1
+			s.mu.Unlock()
+			return repository.WorkflowTask{}, repository.ErrVersionConflict
+		}
+		s.mu.Unlock()
+	}
+	return s.Store.TransitionTaskStatus(ctx, transition)
+}
+
+func seedCancellationWorkflow(t *testing.T, store repository.Store, workflowID string, taskStatuses map[string]types.TaskStatus) {
+	t.Helper()
+	now := time.Now().UTC()
+	if err := store.SaveWorkflow(context.Background(), repository.Workflow{
+		WorkflowID: workflowID, Status: types.WorkflowRunning, Version: 1,
+		SubmittedAt: now, CreatedAt: now, UpdatedAt: now,
+	}); err != nil {
+		t.Fatalf("SaveWorkflow() error: %v", err)
+	}
+	for taskID, taskStatus := range taskStatuses {
+		task := repository.WorkflowTask{
+			WorkflowID: workflowID, TaskID: taskID, Status: taskStatus, Version: 1,
+			CreatedAt: now, UpdatedAt: now,
+		}
+		if taskStatus == types.TaskWaitingRetry {
+			nextRunAt := now.Add(time.Hour)
+			task.NextRunAt = &nextRunAt
+			task.NextAttemptNumber = 2
+			task.RetryFailureKind = types.TaskFailureExitNonZero
+			task.RetryDelay = time.Hour
+		}
+		if err := store.UpsertTask(context.Background(), task); err != nil {
+			t.Fatalf("UpsertTask(%s) error: %v", taskID, err)
+		}
+	}
+}
+
+func assertCancellationSnapshot(t *testing.T, store repository.Store, workflowID string, workflowStatus types.WorkflowStatus, taskStatuses map[string]types.TaskStatus) {
+	t.Helper()
+	snapshot, err := store.GetWorkflowSnapshot(context.Background(), workflowID)
+	if err != nil {
+		t.Fatalf("GetWorkflowSnapshot(%s) error: %v", workflowID, err)
+	}
+	if snapshot.Workflow.Status != workflowStatus {
+		t.Fatalf("workflow %s status = %s, want %s", workflowID, snapshot.Workflow.Status, workflowStatus)
+	}
+	if len(snapshot.Tasks) != len(taskStatuses) {
+		t.Fatalf("workflow %s task count = %d, want %d", workflowID, len(snapshot.Tasks), len(taskStatuses))
+	}
+	for _, task := range snapshot.Tasks {
+		want, ok := taskStatuses[task.TaskID]
+		if !ok || task.Status != want {
+			t.Fatalf("workflow %s task %s status = %s, want %s", workflowID, task.TaskID, task.Status, want)
+		}
+		if task.Status != types.TaskWaitingRetry && (task.NextRunAt != nil || task.NextAttemptNumber != 0 || task.RetryFailureKind != types.TaskFailureNone || task.RetryDelay != 0) {
+			t.Fatalf("workflow %s task %s retained retry plan after status %s: %+v", workflowID, task.TaskID, task.Status, task)
+		}
+	}
 }
 
 type faultStore struct {

@@ -213,9 +213,9 @@ func (f *Formatter) WorkflowSubmitted(id, status string) {
 	f.Info("Status", f.StatusBadge(status))
 }
 
-// WorkflowCancelled 输出工作流取消结果。
-func (f *Formatter) WorkflowCancelled(id, status string) {
-	f.Header("Workflow Cancelled")
+// WorkflowCancelResult 输出工作流取消请求完成后的真实状态。
+func (f *Formatter) WorkflowCancelResult(id, status string) {
+	f.Header("Workflow Cancel Result")
 	f.Info("ID", id)
 	f.Info("Status", f.StatusBadge(status))
 }

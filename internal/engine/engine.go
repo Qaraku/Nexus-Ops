@@ -285,44 +285,93 @@ func (e *Engine) Shutdown(ctx context.Context) error {
 	return e.lifecycle.shutdown(ctx)
 }
 
-// CancelWorkflow explicitly cancels one workflow. Unlike normal Shutdown, it
-// resolves WAITING_RETRY tasks instead of preserving them for restart recovery.
-func (e *Engine) CancelWorkflow(ctx context.Context, workflowID string) error {
+// CancelWorkflow explicitly cancels one workflow and returns its persisted
+// status after the operation. Unlike normal Shutdown, it resolves WAITING_RETRY
+// tasks instead of preserving them for restart recovery. Repeated cancellation
+// of an already-CANCELLED workflow re-enters task reconciliation so a previous
+// partial persistence failure can converge.
+func (e *Engine) CancelWorkflow(ctx context.Context, workflowID string) (types.WorkflowStatus, error) {
 	if e.stateStore == nil {
-		return errStateStoreNotConfigured
+		return "", errStateStoreNotConfigured
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	workflow, err := e.stateStore.GetWorkflow(ctx, workflowID)
+	workflowStatus, err := e.persistWorkflowCancellation(ctx, workflowID)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if isTerminalWorkflowStatus(workflow.Status) {
-		return nil
-	}
-	if err := e.transitionWorkflowStatusWithRetry(workflowID, types.WorkflowCancelled, "workflow cancelled by user"); err != nil {
-		return err
+	if workflowStatus != types.WorkflowCancelled {
+		return workflowStatus, nil
 	}
 	e.lifecycle.cancelRun(workflowID)
+	if err := e.reconcileCancelledTasks(ctx, workflowID); err != nil {
+		return workflowStatus, err
+	}
+	return workflowStatus, nil
+}
+
+func (e *Engine) persistWorkflowCancellation(ctx context.Context, workflowID string) (types.WorkflowStatus, error) {
+	for attempt := 0; attempt < stateTransitionMaxAttempts; attempt++ {
+		workflow, err := e.stateStore.GetWorkflow(ctx, workflowID)
+		if err != nil {
+			return "", err
+		}
+		if isTerminalWorkflowStatus(workflow.Status) {
+			return workflow.Status, nil
+		}
+
+		now := e.nowUTC()
+		if _, err := e.stateStore.TransitionWorkflowStatus(ctx, repository.WorkflowStatusTransition{
+			WorkflowID: workflowID, ExpectedVersion: workflow.Version,
+			ToStatus: types.WorkflowCancelled, Error: "workflow cancelled by user",
+			FinishedAt: &now, UpdatedAt: now,
+		}); err == nil {
+			return types.WorkflowCancelled, nil
+		} else if !errors.Is(err, repository.ErrVersionConflict) {
+			return "", err
+		}
+		time.Sleep(retryBackoff(attempt))
+	}
+	return "", repository.ErrVersionConflict
+}
+
+func (e *Engine) reconcileCancelledTasks(ctx context.Context, workflowID string) error {
 	tasks, err := e.stateStore.GetWorkflowTasks(ctx, workflowID)
 	if err != nil {
 		return err
 	}
-	now := e.nowUTC()
 	for _, task := range tasks {
-		if task.Status != types.TaskWaitingRetry && task.Status != types.TaskPending {
-			continue
-		}
-		if _, err := e.stateStore.TransitionTaskStatus(ctx, repository.TaskStatusTransition{
-			WorkflowID: workflowID, TaskID: task.TaskID, ExpectedVersion: task.Version,
-			ToStatus: types.TaskCancelled, CurrentStep: "cancelled", Error: "workflow cancelled by user",
-			FinishedAt: &now, UpdatedAt: now,
-		}); err != nil && !errors.Is(err, repository.ErrVersionConflict) {
+		if err := e.cancelPendingTaskWithRetry(ctx, task); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (e *Engine) cancelPendingTaskWithRetry(ctx context.Context, task repository.WorkflowTask) error {
+	for attempt := 0; attempt < stateTransitionMaxAttempts; attempt++ {
+		if task.Status != types.TaskWaitingRetry && task.Status != types.TaskPending {
+			return nil
+		}
+		now := e.nowUTC()
+		if _, err := e.stateStore.TransitionTaskStatus(ctx, repository.TaskStatusTransition{
+			WorkflowID: task.WorkflowID, TaskID: task.TaskID, ExpectedVersion: task.Version,
+			ToStatus: types.TaskCancelled, CurrentStep: "cancelled", Error: "workflow cancelled by user",
+			FinishedAt: &now, UpdatedAt: now,
+		}); err == nil {
+			return nil
+		} else if !errors.Is(err, repository.ErrVersionConflict) {
+			return err
+		}
+
+		current, err := e.getWorkflowTask(ctx, task.WorkflowID, task.TaskID)
+		if err != nil {
+			return err
+		}
+		task = current
+	}
+	return fmt.Errorf("engine: cancel task %q after %d version conflicts: %w", task.TaskID, stateTransitionMaxAttempts, repository.ErrVersionConflict)
 }
 
 // runWorkflow drives one executable workflow fragment. WAITING_RETRY keeps the

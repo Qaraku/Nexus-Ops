@@ -18,7 +18,7 @@ type cancelCommandServer struct {
 
 func (s *cancelCommandServer) CancelWorkflow(_ context.Context, req *pb.CancelWorkflowRequest) (*pb.CancelWorkflowResponse, error) {
 	s.requested <- req.GetWorkflowId()
-	return &pb.CancelWorkflowResponse{WorkflowId: req.GetWorkflowId(), Status: "CANCELLED"}, nil
+	return &pb.CancelWorkflowResponse{WorkflowId: req.GetWorkflowId(), Status: "SUCCEEDED"}, nil
 }
 
 func TestCancelCmd(t *testing.T) {
@@ -50,7 +50,7 @@ func TestCancelCmd(t *testing.T) {
 	if requested := <-mock.requested; requested != "wf-cancel-123" {
 		t.Fatalf("requested workflow = %q, want wf-cancel-123", requested)
 	}
-	for _, want := range []string{"Workflow Cancelled", "wf-cancel-123", "CANCELLED"} {
+	for _, want := range []string{"Workflow Cancel Result", "wf-cancel-123", "SUCCEEDED"} {
 		if !strings.Contains(output.String(), want) {
 			t.Fatalf("cancel output missing %q: %s", want, output.String())
 		}

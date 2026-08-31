@@ -84,7 +84,7 @@ CLI 操作路径：
 ./bin/nexus-cli --no-color --server localhost:50051 workflow cancel <workflow-id>
 ```
 
-`workflow cancel` 对运行中 Workflow 传播取消，并清除其等待中的 retry 计划；成功输出 Workflow ID 与最终状态 `CANCELLED`。对已经 `SUCCEEDED`、`FAILED` 或 `CANCELLED` 的 Workflow 保持 Engine 现有幂等语义。
+`workflow cancel` 对运行中 Workflow 传播取消，并清除其等待中的 retry 计划；成功输出 Workflow ID 与操作完成后的真实状态。非终态 Workflow 收敛为 `CANCELLED`；已经 `SUCCEEDED`、`FAILED` 或 `CANCELLED` 的 Workflow 保持原终态并按实际状态返回。
 
 健康检查与指标：
 
