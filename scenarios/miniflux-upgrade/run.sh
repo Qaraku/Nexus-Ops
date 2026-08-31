@@ -89,6 +89,32 @@ verify_image_tag() {
   echo "$service running image: $image"
 }
 
+wait_for_unhealthy() {
+  local service="$1"
+  local deadline=$((SECONDS + 45))
+  local container="" health="" status="" exit_code=""
+  while ((SECONDS < deadline)); do
+    container="$(compose_env "$NEW_VERSION" 0 0 ps -aq "$service" 2>/dev/null || true)"
+    if [[ -n "$container" ]]; then
+      health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$container" 2>/dev/null || true)"
+      status="$(docker inspect -f '{{.State.Status}}' "$container" 2>/dev/null || true)"
+      exit_code="$(docker inspect -f '{{.State.ExitCode}}' "$container" 2>/dev/null || true)"
+      if [[ "$health" == unhealthy ]]; then
+        [[ "$status" == exited && "$exit_code" == 1 ]] || {
+          echo "$service health is unhealthy but process state is status=$status exit=$exit_code" >&2
+          return 1
+        }
+        echo "$service is unhealthy (container status=$status exit=$exit_code)"
+        return 0
+      fi
+    fi
+    sleep 2
+  done
+  echo "$service did not become unhealthy" >&2
+  docker inspect "$container" >&2 2>/dev/null || true
+  return 1
+}
+
 write_manifest() {
   local dir="$1" environment="$2" extension_owner="${3:-}"
   mkdir -p "$dir"
@@ -225,12 +251,12 @@ run_failure() {
   grep -Fq 'must be owner of extension hstore' <<<"$output"
 
   compose_env "$NEW_VERSION" 0 0 up -d failure || true
-  sleep 5
+  wait_for_unhealthy failure
   compose_env "$NEW_VERSION" 0 0 logs --tail 80 failure | tee "$FAILURE_ARTIFACTS/service.log" || true
   local owner schema_version
   owner="$(compose_env "$OLD_VERSION" 0 0 exec -T failure-db psql -U postgres -d miniflux -Atqc "SELECT pg_get_userbyid(extowner) FROM pg_extension WHERE extname='hstore';")"
   schema_version="$(compose_env "$OLD_VERSION" 0 0 exec -T failure-db psql -U postgres -d miniflux -Atqc 'SELECT version FROM schema_version;')"
-  [[ "$owner" == postgres && -n "$schema_version" ]]
+  [[ "$owner" == postgres && "$schema_version" == 118 ]]
   echo "schema_version_after_failure=$schema_version" >> "$FAILURE_ARTIFACTS/manifest"
   echo "failure environment passed: real Miniflux migration v119 rejected hstore owner=$owner"
   echo "database remains at schema version $schema_version after the failed migration; 2.2.14 service is not healthy"

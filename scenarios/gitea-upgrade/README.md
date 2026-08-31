@@ -89,9 +89,10 @@ artifacts/backup/
 2. 将 `database.dump` restore 到 disposable database。
 3. 查询 `fixture-user`、`upgrade-fixture` 和 `Upgrade fixture issue` 的关键记录。
 4. 解包 `gitea-data.tar.gz`，确认 APP_DATA_PATH marker 和 `app.ini` 存在。
-5. 解包 `repositories.tar.gz`，对 bare repository 执行 `git fsck --full --no-reflogs`。
-6. 确认 backup repository 的 `HEAD` 与升级前 manifest 中的 SHA 相同。
-7. 只有上述步骤都成功才创建 `backup.verified`，`upgrade` 会拒绝没有它的运行。
+5. 对独立的 `configuration/app.ini` 与 data archive 中的 `app.ini` 做 SHA-256 比较，并核对 manifest 中记录的 hash。
+6. 解包 `repositories.tar.gz`，对 bare repository 执行 `git fsck --full --no-reflogs`。
+7. 确认 backup repository 的 `HEAD` 与升级前 manifest 中的 SHA 相同。
+8. 只有上述步骤都成功才创建 `backup.verified`，`upgrade` 会拒绝没有它的运行。
 
 因此这里明确区分：
 

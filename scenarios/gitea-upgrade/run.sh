@@ -305,6 +305,12 @@ verify_file_archives() {
   [[ -f "$extracted/data/gitea/data/fixture/application-data.json" ]]
   grep -Fq '"value":"preserve-me"' "$extracted/data/gitea/data/fixture/application-data.json"
   [[ -f "$extracted/data/gitea/conf/app.ini" ]]
+  local standalone_config_sha archived_config_sha
+  standalone_config_sha="$(sha256sum "$BACKUP_DIR/configuration/app.ini" | awk '{print $1}')"
+  archived_config_sha="$(sha256sum "$extracted/data/gitea/conf/app.ini" | awk '{print $1}')"
+  [[ -n "$standalone_config_sha" && "$standalone_config_sha" == "$archived_config_sha" ]]
+  grep -Fq "$standalone_config_sha  $BACKUP_DIR/configuration/app.ini" "$BACKUP_DIR/manifest"
+  echo "standalone configuration copy hash verified: $standalone_config_sha"
   local repo
   repo="$(find "$extracted/repos" -type d -name "$REPOSITORY.git" -print -quit)"
   [[ -n "$repo" ]]

@@ -50,7 +50,7 @@ runtime database user: miniflux
 hstore extension owner: postgres
 ```
 
-2.2.13 先在该数据库上正常启动；切换到 2.2.14 后，脚本执行真实 `miniflux -migrate`，要求非零退出并匹配 `[Migration v119]` 与 `must be owner of extension hstore`。没有 `exit 1` 注入，也没有修改 Miniflux 源码。
+2.2.13 先在该数据库上正常启动；切换到 2.2.14 后，脚本执行真实 `miniflux -migrate`，要求非零退出并匹配 `[Migration v119]` 与 `must be owner of extension hstore`。随后还机械断言 2.2.14 container 的 Docker health status 为 `unhealthy`、进程以 exit code 1 退出，并且数据库 `schema_version == 118`。没有 `exit 1` 注入，也没有修改 Miniflux 源码。
 
 ## 运行
 
@@ -119,8 +119,8 @@ artifacts/failure/service.log
 - 2.2.14 migration 的原始日志；
 - failure database named volume；
 - pre-upgrade `database.dump` 和 `backup.verified`；
-- 2.2.14 service 的退出/不健康状态；
-- migration 失败后实际的 `schema_version`（本次运行观察到为 `v118`，不是假设自动回滚）；
+- 2.2.14 service 的 Docker health status 为 `unhealthy`，container 以 exit code 1 退出；
+- migration 失败后实际的 `schema_version == 118`（不是假设自动回滚）；
 - 可再次查询的 `hstore` owner。
 
 本轮不实现自动 rollback、manual retry、reconciliation 或 recovery state。真实 operator 的下一步需要根据数据库版本和备份决定是修复 extension ownership，还是恢复一致性备份后再启动旧/新版本。
